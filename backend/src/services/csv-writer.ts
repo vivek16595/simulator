@@ -59,7 +59,7 @@ export class PanasonicCsvWriter {
           let workSNs: string[] | undefined;
 
           if (fileType === 'WAVEFORM') {
-            const match = fileName.match(/^W(\d{10})/);
+            const match = fileName.match(/^W(\d{10})(?:00000)?\d{14}(?:_\d+)*\.csv$/);
             if (match) workSN = match[1];
           } else if (fileType === 'WELDEVLOG') {
             try {
@@ -381,7 +381,7 @@ export class PanasonicCsvWriter {
 
   /**
    * Generates a Panasonic-format Waveform file for a completed bead.
-   * File format: W<10-digit WorkSN><YYYYMMDDHHMMSS>.csv
+   * File format: W<10-digit WorkSN>00000<YYYYMMDDHHMMSS>.csv
    * Header: Exactly 8 lines
    * Sampling: 100 ms physical intervals
    */
@@ -400,18 +400,18 @@ export class PanasonicCsvWriter {
     // 10-digit WorkSN: strip non-digits, then padStart(10, '0')
     const digitsOnly = workSN.replace(/\D/g, '');
     const paddedWorkSN = digitsOnly.padStart(10, '0').slice(-10);
-    let fileName = `W${paddedWorkSN}${tsStr}.csv`;
+    let fileName = `W${paddedWorkSN}00000${tsStr}.csv`;
     const controllerDir = path.join(this.outputBaseDir, controllerSN);
     this.ensureDirectory(controllerDir);
 
     let filePath = path.join(controllerDir, fileName);
     if (fs.existsSync(filePath)) {
       const ms = String(timestamp.getMilliseconds()).padStart(3, '0');
-      fileName = `W${paddedWorkSN}${tsStr}_${ms}.csv`;
+      fileName = `W${paddedWorkSN}00000${tsStr}_${ms}.csv`;
       filePath = path.join(controllerDir, fileName);
       let counter = 1;
       while (fs.existsSync(filePath)) {
-        fileName = `W${paddedWorkSN}${tsStr}_${ms}_${counter}.csv`;
+        fileName = `W${paddedWorkSN}00000${tsStr}_${ms}_${counter}.csv`;
         filePath = path.join(controllerDir, fileName);
         counter++;
       }

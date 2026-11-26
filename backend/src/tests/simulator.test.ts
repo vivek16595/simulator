@@ -489,9 +489,9 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       dummyBead,
       beadStart
     );
-    expect(wfFileName).toMatch(/^W\d{10}\d{14}\.csv$/);
+    expect(wfFileName).toMatch(/^W\d{10}00000\d{14}(_\d+)*\.csv$/);
 
-    // Test workSN starting with 'W' does not result in double 'WW'
+    // Test workSN starting with 'W' does not result in double 'WW' and produces W003197375900000<14 digits>.csv
     const wfFileNameWithW = await csvWriter.writeWaveform(
       ctrlSN,
       'CELL-01',
@@ -501,7 +501,8 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       'SUB-01',
       dummyBead
     );
-    expect(wfFileNameWithW).toMatch(/^W\d{10}\d{14}\.csv$/);
+    expect(wfFileNameWithW).toMatch(/^W\d{10}00000\d{14}(_\d+)*\.csv$/);
+    expect(wfFileNameWithW).toMatch(/^W003197375900000\d{14}\.csv$/);
     expect(wfFileNameWithW).not.toMatch(/^WW/);
 
     const wfPath = path.join(testOutputDir, ctrlSN, wfFileName);
@@ -519,7 +520,8 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       beadStart
     );
     expect(wfDuplicate).not.toBe(wfFileName);
-    expect(wfDuplicate).toMatch(/^W\d{10}\d{14}_\d{3}/);
+    expect(wfDuplicate).toMatch(/^W\d{10}00000\d{14}(_\d+)*\.csv$/);
+    expect(wfDuplicate).toMatch(/_\d{3}(_\d+)*\.csv$/);
     expect(fs.existsSync(path.join(testOutputDir, ctrlSN, wfDuplicate))).toBe(true);
 
     const wfLines = fs.readFileSync(wfPath, 'utf-8').split(/\r?\n/);

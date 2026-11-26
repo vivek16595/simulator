@@ -27,11 +27,12 @@ export async function traceabilityRoutes(
     const normalizedQuery = normalize(workSN);
 
     const relatedFiles = allFiles.filter(f => {
-      // For WAVEFORM: match single workSN field or filename
+      // For WAVEFORM: match single workSN field or filename (10-digit serial at chars 2..11)
       if (f.fileType === 'WAVEFORM') {
         if (f.workSN && normalize(f.workSN) === normalizedQuery) return true;
         if (f.workSN === workSN) return true;
-        if (normalizedQuery.length > 0 && f.fileName && f.fileName.includes(normalizedQuery)) return true;
+        const wfMatch = f.fileName?.match(/^W(\d{10})(?:00000)?\d{14}/);
+        if (wfMatch && wfMatch[1] === normalizedQuery) return true;
         return false;
       }
       // For WELDEVLOG / OPREVLOG: match against accumulated workSNs array or workSN field
