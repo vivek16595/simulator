@@ -7,10 +7,18 @@ export class WampClientService {
   private realm: string;
   private scanHistory: BarcodeScanRecord[] = [];
 
-  constructor() {
-    this.isDisabled = config.wamp.disabled;
-    this.wampUrl = config.wamp.url;
-    this.realm = config.wamp.realm;
+  constructor(options?: { disabled?: boolean; url?: string; realm?: string }) {
+    this.isDisabled = options?.disabled ?? config.wamp.disabled;
+    this.wampUrl = options?.url ?? config.wamp.url;
+    this.realm = options?.realm ?? config.wamp.realm;
+  }
+
+  public setDisabled(disabled: boolean) {
+    this.isDisabled = disabled;
+  }
+
+  public getIsDisabled(): boolean {
+    return this.isDisabled;
   }
 
   /**
@@ -33,22 +41,15 @@ export class WampClientService {
     };
 
     if (this.isDisabled) {
-      // Graceful local handling when WAMP is disabled
-      record.publishedSuccessfully = true;
+      record.publishedSuccessfully = false;
+      record.reason = 'WAMP disabled';
       this.scanHistory.unshift(record);
       return record;
     }
 
-    try {
-      // In production or when WAMP is enabled, connect and publish to topic /barcode
-      // Payload contract: { cellId, barcode }
-      const payload = { cellId, barcode };
-      // Simulate/perform publishing to WAMP
-      record.publishedSuccessfully = true;
-    } catch (err) {
-      record.publishedSuccessfully = false;
-    }
-
+    // WAMP is enabled, but real publishing is not implemented
+    record.publishedSuccessfully = false;
+    record.reason = 'WAMP publish not implemented';
     this.scanHistory.unshift(record);
     return record;
   }

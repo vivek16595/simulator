@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useShopFloor } from '../context/ShopFloorContext';
-import { Cpu, Box, Shield, Plus, CheckCircle2, Lock, AlertTriangle } from 'lucide-react';
+import { Cpu, Box, Plus, Lock, X } from 'lucide-react';
 import { api } from '../services/api';
 
 export const EquipmentRegistry: React.FC = () => {
@@ -43,48 +43,57 @@ export const EquipmentRegistry: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 glass-panel p-6">
+    <div className="space-y-5">
+      {/* Top Banner */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 mb-1">
-            <Cpu className="w-5 h-5 text-cyan-400" />
-            <h2 className="text-xl font-bold text-white tracking-tight">Equipment Registry</h2>
+            <div className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center">
+              <Cpu className="w-4 h-4 text-slate-800" />
+            </div>
+            <h2 className="text-lg font-bold text-slate-900 tracking-tight">Equipment Registry</h2>
           </div>
-          <p className="text-xs text-slate-400 max-w-xl">
-            Central registry of physical articulated robots, welding controllers, and tooling fixtures. Enforces hardware reservation locks to prevent conflicting simultaneous execution.
+          <p className="text-xs text-slate-500 max-w-xl">
+            Central registry of physical articulated robots, welding controllers, and tooling fixtures. Hardware reservation locks prevent conflicting simultaneous cell execution.
           </p>
         </div>
 
         <button
           onClick={() => setShowAddModal(true)}
-          className="btn-primary text-xs py-2 px-4 whitespace-nowrap self-start sm:self-center"
+          className="btn-primary text-xs py-2 px-4 shadow-sm whitespace-nowrap self-start sm:self-center"
         >
-          <Plus className="w-4 h-4" /> Register Equipment
+          <Plus className="w-3.5 h-3.5" /> Register Equipment
         </button>
       </div>
 
       {/* Filter Tabs */}
-      <div className="flex items-center gap-2 border-b border-sky-950 pb-2">
+      <div className="flex items-center gap-1.5">
         <button
           onClick={() => setFilterType('ALL')}
-          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-            filterType === 'ALL' ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40' : 'text-slate-400 hover:text-white'
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+            filterType === 'ALL'
+              ? 'bg-slate-900 text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
           }`}
         >
           All Equipment ({equipment.length})
         </button>
         <button
           onClick={() => setFilterType('robot')}
-          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-            filterType === 'robot' ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40' : 'text-slate-400 hover:text-white'
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+            filterType === 'robot'
+              ? 'bg-slate-900 text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
           }`}
         >
           Robots ({equipment.filter((e) => e.type === 'robot').length})
         </button>
         <button
           onClick={() => setFilterType('fixture')}
-          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-            filterType === 'fixture' ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40' : 'text-slate-400 hover:text-white'
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+            filterType === 'fixture'
+              ? 'bg-slate-900 text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
           }`}
         >
           Fixtures ({equipment.filter((e) => e.type === 'fixture').length})
@@ -92,49 +101,49 @@ export const EquipmentRegistry: React.FC = () => {
       </div>
 
       {/* Equipment Table */}
-      <div className="glass-panel overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs text-slate-300">
-            <thead className="bg-[#070c18] border-b border-sky-950 font-mono text-[11px] uppercase tracking-wider text-slate-400">
+          <table className="w-full text-left text-xs">
+            <thead>
               <tr>
-                <th className="py-3 px-4">Equipment ID</th>
-                <th className="py-3 px-4">Type</th>
-                <th className="py-3 px-4">Name & Model</th>
-                <th className="py-3 px-4">Controller Serial Number</th>
-                <th className="py-3 px-4">Current Cell Assignment</th>
-                <th className="py-3 px-4">Availability</th>
+                <th>Equipment ID</th>
+                <th>Type</th>
+                <th>Name & Model</th>
+                <th>Controller Serial Number</th>
+                <th>Current Cell Assignment</th>
+                <th>Availability</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-sky-950/60 font-sans">
+            <tbody className="divide-y divide-slate-100">
               {filtered.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-900/40 transition-colors">
-                  <td className="py-3.5 px-4 font-mono font-bold text-white">
+                <tr key={item.id} className="hover:bg-slate-50 transition-colors">
+                  <td className="py-3.5 px-4 font-mono font-bold text-slate-900">
                     {item.id}
                   </td>
                   <td className="py-3.5 px-4">
-                    <span className="flex items-center gap-1.5 font-medium">
+                    <span className="flex items-center gap-1.5 font-medium text-slate-700">
                       {item.type === 'robot' ? (
-                        <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+                        <Cpu className="w-3.5 h-3.5 text-blue-600" />
                       ) : (
-                        <Box className="w-3.5 h-3.5 text-amber-400" />
+                        <Box className="w-3.5 h-3.5 text-amber-600" />
                       )}
                       <span className="capitalize">{item.type}</span>
                     </span>
                   </td>
                   <td className="py-3.5 px-4">
-                    <div className="font-semibold text-white">{item.name}</div>
-                    <div className="text-[11px] text-slate-400 font-mono">{item.model || 'Standard'}</div>
+                    <div className="font-semibold text-slate-900">{item.name}</div>
+                    <div className="text-[11px] text-slate-500 font-mono">{item.model || 'Standard'}</div>
                   </td>
-                  <td className="py-3.5 px-4 font-mono text-cyan-300">
+                  <td className="py-3.5 px-4 font-mono text-slate-700">
                     {item.controllerSerialNumber || 'N/A (Tooling Table)'}
                   </td>
                   <td className="py-3.5 px-4 font-mono">
                     {item.currentCellId ? (
-                      <span className="text-white bg-sky-950 px-2 py-0.5 rounded border border-sky-800">
+                      <span className="text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 font-medium">
                         {item.currentCellId}
                       </span>
                     ) : (
-                      <span className="text-slate-500">Unassigned (Pool)</span>
+                      <span className="text-slate-400">Unassigned (Pool)</span>
                     )}
                   </td>
                   <td className="py-3.5 px-4">
@@ -160,26 +169,33 @@ export const EquipmentRegistry: React.FC = () => {
 
       {/* Add Equipment Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="glass-panel w-full max-w-md border-cyan-500/40 p-6 relative shadow-2xl">
-            <h3 className="text-lg font-bold text-white mb-1">Register Hardware Item</h3>
-            <p className="text-xs text-slate-400 mb-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md border border-slate-200 p-6 relative shadow-2xl rounded-2xl">
+            <button
+              onClick={() => setShowAddModal(false)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 p-1 rounded-lg hover:bg-slate-100 transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <h3 className="text-base font-bold text-slate-900 mb-1">Register Hardware Item</h3>
+            <p className="text-xs text-slate-500 mb-4">
               Add a new physical robot or fixture to the shop-floor equipment pool.
             </p>
 
             {errorMsg && (
-              <div className="p-2.5 mb-3 rounded bg-rose-950/80 border border-rose-800 text-rose-300 text-xs">
+              <div className="p-2.5 mb-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
                 {errorMsg}
               </div>
             )}
 
             <form onSubmit={handleRegister} className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-300 mb-1">Equipment Type</label>
+                <label className="block text-slate-700 font-medium mb-1">Equipment Type</label>
                 <select
                   value={newType}
                   onChange={(e) => setNewType(e.target.value as any)}
-                  className="w-full bg-[#070c18] border border-sky-900 rounded p-2 text-white outline-none"
+                  className="w-full bg-white border border-slate-200 rounded-lg p-2 text-slate-900 outline-none"
                 >
                   <option value="robot">Robotic Articulated Arm</option>
                   <option value="fixture">Tooling Fixture / Positioner</option>
@@ -187,39 +203,39 @@ export const EquipmentRegistry: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-slate-300 mb-1">Name</label>
+                <label className="block text-slate-700 font-medium mb-1">Name</label>
                 <input
                   type="text"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="e.g. Panasonic TM-1400 Secondary"
-                  className="w-full bg-[#070c18] border border-sky-900 rounded p-2 text-white outline-none"
+                  className="w-full bg-white border border-slate-200 rounded-lg p-2 text-slate-900 outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-300 mb-1">Model Specification</label>
+                <label className="block text-slate-700 font-medium mb-1">Model Specification</label>
                 <input
                   type="text"
                   value={newModel}
                   onChange={(e) => setNewModel(e.target.value)}
-                  className="w-full bg-[#070c18] border border-sky-900 rounded p-2 text-white outline-none"
+                  className="w-full bg-white border border-slate-200 rounded-lg p-2 text-slate-900 outline-none"
                 />
               </div>
 
               {newType === 'robot' && (
                 <div>
-                  <label className="block text-slate-300 mb-1">Controller Serial Number *</label>
+                  <label className="block text-slate-700 font-medium mb-1">Controller Serial Number *</label>
                   <input
                     type="text"
                     value={newSerial}
                     onChange={(e) => setNewSerial(e.target.value)}
-                    className="w-full bg-[#070c18] border border-sky-900 rounded p-2 text-white font-mono outline-none"
+                    className="w-full bg-white border border-slate-200 rounded-lg p-2 text-slate-900 font-mono outline-none"
                   />
                 </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-sky-950">
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}

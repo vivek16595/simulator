@@ -1,5 +1,14 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { Cell, EquipmentRegistryItem, ProductionQueue, CsvFileMetadata, EventLog } from '../types';
+import {
+  Cell,
+  EquipmentRegistryItem,
+  ProductionQueue,
+  CsvFileMetadata,
+  EventLog,
+  ProductionRoute,
+  WorkpieceRoutingState,
+  RoutingTransferRecord
+} from '../types';
 import { api } from '../services/api';
 
 interface ShopFloorContextType {
@@ -8,10 +17,14 @@ interface ShopFloorContextType {
   equipment: EquipmentRegistryItem[];
   events: EventLog[];
   csvFiles: CsvFileMetadata[];
+  routes: ProductionRoute[];
+  routedWorkpieces: WorkpieceRoutingState[];
+  routingHistory: RoutingTransferRecord[];
   isConnected: boolean;
   activeCell: Cell | null;
   refreshAll: () => Promise<void>;
   selectCell: (cellId: string) => void;
+  latestSimulationStep: any | null;
 }
 
 const ShopFloorContext = createContext<ShopFloorContextType | undefined>(undefined);
@@ -22,23 +35,42 @@ export const ShopFloorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [equipment, setEquipment] = useState<EquipmentRegistryItem[]>([]);
   const [events, setEvents] = useState<EventLog[]>([]);
   const [csvFiles, setCsvFiles] = useState<CsvFileMetadata[]>([]);
+  const [routes, setRoutes] = useState<ProductionRoute[]>([]);
+  const [routedWorkpieces, setRoutedWorkpieces] = useState<WorkpieceRoutingState[]>([]);
+  const [routingHistory, setRoutingHistory] = useState<RoutingTransferRecord[]>([]);
   const [isConnected, setIsConnected] = useState<boolean>(false);
   const [selectedCellId, setSelectedCellId] = useState<string>('CELL-01');
+  const [latestSimulationStep, setLatestSimulationStep] = useState<any | null>(null);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [fetchedCells, fetchedQueue, fetchedEq, fetchedEvts, fetchedCsv] = await Promise.all([
+      const [
+        fetchedCells,
+        fetchedQueue,
+        fetchedEq,
+        fetchedEvts,
+        fetchedCsv,
+        fetchedRoutes,
+        fetchedWps,
+        fetchedHistory
+      ] = await Promise.all([
         api.getCells(),
         api.getQueue(),
         api.getEquipment(),
         api.getEvents(),
-        api.getCsvFiles()
+        api.getCsvFiles(),
+        api.getRoutes().catch(() => []),
+        api.getRoutedWorkpieces().catch(() => []),
+        api.getRoutingHistory().catch(() => [])
       ]);
       setCells(fetchedCells);
       setQueue(fetchedQueue);
       setEquipment(fetchedEq);
       setEvents(fetchedEvts);
       setCsvFiles(fetchedCsv);
+      setRoutes(fetchedRoutes);
+      setRoutedWorkpieces(fetchedWps);
+      setRoutingHistory(fetchedHistory);
     } catch (err) {
       console.error('Failed to refresh shop floor state:', err);
     }
@@ -116,6 +148,10 @@ export const ShopFloorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               break;
 
             case 'SIMULATION_STEP':
+              setLatestSimulationStep(msg.payload);
+              if (msg.payload.cellId) {
+                setSelectedCellId(msg.payload.cellId);
+              }
               // Update live telemetry in cells
               setCells((prev) =>
                 prev.map((c) => {
@@ -172,6 +208,16 @@ export const ShopFloorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             case 'FAULT_INJECTED':
               refreshAll();
               break;
+
+            case 'ROUTING_UPDATED':
+              if (msg.payload.routes) setRoutes(msg.payload.routes);
+              if (msg.payload.workpieces) setRoutedWorkpieces(msg.payload.workpieces);
+              if (msg.payload.history) setRoutingHistory(msg.payload.history);
+              break;
+
+            case 'ROUTING_EVENT':
+              refreshAll();
+              break;
           }
         } catch (e) {
           console.error('Error parsing WebSocket message:', e);
@@ -192,7 +238,9 @@ export const ShopFloorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setSelectedCellId(cellId);
   };
 
-  const activeCell = cells.find((c) => c.id === selectedCellId) || cells[0] || null;
+  // Prioritize actively running/welding cell for motion visualizer, or use selected cell
+  const runningCell = cells.find((c) => c.status === 'Running' || c.robots.some((r) => r.arcOn));
+  const activeCell = runningCell || cells.find((c) => c.id === selectedCellId) || cells[0] || null;
 
   return (
     <ShopFloorContext.Provider
@@ -202,10 +250,14 @@ export const ShopFloorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         equipment,
         events,
         csvFiles,
+        routes,
+        routedWorkpieces,
+        routingHistory,
         isConnected,
         activeCell,
         refreshAll,
-        selectCell
+        selectCell,
+        latestSimulationStep
       }}
     >
       {children}

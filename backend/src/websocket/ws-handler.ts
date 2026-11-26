@@ -4,9 +4,11 @@ import { EquipmentManager } from '../services/equipment-manager.js';
 import { ProductionQueueEngine } from '../services/queue-engine.js';
 import { ShopFloorStateManager } from '../services/state-manager.js';
 import { PanasonicCsvWriter } from '../services/csv-writer.js';
+import { PartRoutingEngine } from '../services/routing-engine.js';
 
 export class WebSocketHandler {
   private clients: Set<WebSocket> = new Set();
+  private routingEngine?: PartRoutingEngine;
 
   constructor(
     private stateManager: ShopFloorStateManager,
@@ -14,6 +16,10 @@ export class WebSocketHandler {
     private equipmentManager: EquipmentManager,
     private csvWriter: PanasonicCsvWriter
   ) {}
+
+  public setRoutingEngine(routingEngine: PartRoutingEngine) {
+    this.routingEngine = routingEngine;
+  }
 
   public handleConnection(ws: WebSocket) {
     this.clients.add(ws);
@@ -38,7 +44,12 @@ export class WebSocketHandler {
       queue: this.queueEngine.getQueue(),
       equipment: this.equipmentManager.getAllEquipment(),
       events: this.stateManager.getEvents(),
-      csvFiles: this.csvWriter.getAllMetadata()
+      csvFiles: this.csvWriter.getAllMetadata(),
+      routing: this.routingEngine ? {
+        routes: this.routingEngine.getAllRoutes(),
+        workpieces: this.routingEngine.getAllWorkpieces(),
+        history: this.routingEngine.getRoutingHistory()
+      } : undefined
     };
 
     const msg: WebSocketMessage = {

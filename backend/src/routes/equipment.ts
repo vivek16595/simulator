@@ -27,6 +27,16 @@ export async function equipmentRoutes(
 
   app.post<{ Body: EquipmentRegistryItem }>('/api/equipment', async (request, reply) => {
     try {
+      const body = request.body as any;
+      if (!body.id || typeof body.id !== 'string') {
+        return reply.status(400).send({ error: 'Equipment id (string) is required.' });
+      }
+      if (!body.type || (body.type !== 'robot' && body.type !== 'fixture')) {
+        return reply.status(400).send({ error: "Equipment type must be 'robot' or 'fixture'." });
+      }
+      if (!body.name || typeof body.name !== 'string') {
+        return reply.status(400).send({ error: 'Equipment name (string) is required.' });
+      }
       equipmentManager.registerEquipment(request.body);
       return reply.status(201).send(request.body);
     } catch (err: any) {

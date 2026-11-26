@@ -1,12 +1,17 @@
-import { ProductionQueue, QueueItem, QueueItemStatus, QueueOverallStatus } from '../models/types.js';
+import { Cell, ProductionQueue, QueueItem, QueueItemStatus, QueueOverallStatus, Robot, Fixture, WeldBead } from '../models/types.js';
 import { PanasonicCsvWriter } from './csv-writer.js';
-import { WeldingSimulationEngine } from './simulation-engine.js';
+import { WeldingSimulationEngine, StopRequestedError } from './simulation-engine.js';
 import { ShopFloorStateManager } from './state-manager.js';
 
 export interface QueueCallbacks {
   onQueueUpdated?: (queue: ProductionQueue) => void;
   onCellStep?: (data: any) => void;
   onCellFault?: (cellId: string, error: string) => void;
+  onCellComplete?: (cell: Cell) => void;
+  onBeadComplete?: (bead: WeldBead, fixture: Fixture, robot: Robot, cellId: string) => void;
+  onFixtureComplete?: (fixture: Fixture, cellId: string) => void;
+  onCellStart?: (cell: Cell) => void;
+  onCellStop?: (cell: Cell) => void;
 }
 
 export class ProductionQueueEngine {
@@ -144,6 +149,18 @@ export class ProductionQueueEngine {
     return this.getQueue();
   }
 
+  private resetStoppedItems(): void {
+    let isFirst = true;
+    for (const item of this.queue.items) {
+      if (item.status === 'Stopped') {
+        item.status = isFirst ? 'Ready' : 'Waiting';
+        item.csvStatus = 'Pending';
+        item.error = undefined;
+        isFirst = false;
+      }
+    }
+  }
+
   /**
    * Starts sequential queue execution.
    */
@@ -156,7 +173,11 @@ export class ProductionQueueEngine {
       throw new Error('Production queue is empty.');
     }
 
+    // Reset Stopped items to Ready (first) or Waiting (subsequent); Completed items stay completed
+    this.resetStoppedItems();
+
     this.queue.status = 'Running';
+    this.queue.pauseRequested = false;
     this.queue.startedAt = this.queue.startedAt || new Date().toISOString();
     this.isPaused = false;
     this.notifyUpdate();
@@ -164,8 +185,10 @@ export class ProductionQueueEngine {
     // Trigger sequential loop in background
     if (!this.isProcessing) {
       this.processQueueLoop().catch(err => {
-        this.queue.status = 'Faulted';
-        this.notifyUpdate();
+        if (!(err instanceof StopRequestedError || err?.name === 'StopRequestedError')) {
+          this.queue.status = 'Faulted';
+          this.notifyUpdate();
+        }
       });
     }
 
@@ -177,16 +200,23 @@ export class ProductionQueueEngine {
       return this.getQueue();
     }
     this.isPaused = true;
-    this.queue.status = 'Paused';
+    if (this.isProcessing) {
+      this.queue.pauseRequested = true;
+    } else {
+      this.queue.status = 'Paused';
+      this.queue.pauseRequested = false;
+    }
     this.notifyUpdate();
     return this.getQueue();
   }
 
   public resumeQueue(): ProductionQueue {
-    if (this.queue.status !== 'Paused') {
+    if (this.queue.status !== 'Paused' && !this.queue.pauseRequested) {
       return this.getQueue();
     }
+    this.resetStoppedItems();
     this.isPaused = false;
+    this.queue.pauseRequested = false;
     this.queue.status = 'Running';
     this.notifyUpdate();
 
@@ -198,15 +228,19 @@ export class ProductionQueueEngine {
 
   public stopQueue(): ProductionQueue {
     this.isPaused = false;
+    this.queue.pauseRequested = false;
     this.queue.status = 'Stopped';
 
-    // Stop current active cell simulation safely
-    if (this.queue.currentItemIndex >= 0 && this.queue.currentItemIndex < this.queue.items.length) {
-      const currentItem = this.queue.items[this.queue.currentItemIndex];
-      if (currentItem.status === 'Running') {
-        this.simulationEngine.stopCell(currentItem.cellId);
-        currentItem.status = 'Stopped';
-        currentItem.completedAt = new Date().toISOString();
+    // Stop current active cell simulation safely (works whether Running or Paused)
+    for (const item of this.queue.items) {
+      if (item.status === 'Running' || this.simulationEngine.isCellSimulating(item.cellId)) {
+        this.simulationEngine.stopCell(item.cellId);
+        item.status = 'Stopped';
+        item.completedAt = new Date().toISOString();
+        const stoppedCell = this.stateManager.getCellById(item.cellId);
+        if (stoppedCell) {
+          this.callbacks.onCellStop?.(stoppedCell);
+        }
       }
     }
 
@@ -219,6 +253,9 @@ export class ProductionQueueEngine {
     if (!item) {
       throw new Error(`Cell '${cellId}' is not in a Faulted state in the queue.`);
     }
+
+    // Bug 6: Clear fault on cell, fixtures, and robots before restarting
+    this.simulationEngine.clearFault(cellId);
 
     item.status = 'Ready';
     item.error = undefined;
@@ -251,7 +288,8 @@ export class ProductionQueueEngine {
         // All items completed or no executable items
         if (nextIndex === -1) {
           const hasFaulted = this.queue.items.some(it => it.status === 'Faulted');
-          this.queue.status = hasFaulted ? 'Faulted' : 'Completed';
+          const hasStopped = this.queue.items.some(it => it.status === 'Stopped');
+          this.queue.status = hasFaulted ? 'Faulted' : (hasStopped ? 'Stopped' : 'Completed');
           this.queue.completedAt = new Date().toISOString();
           this.notifyUpdate();
           break;
@@ -270,34 +308,94 @@ export class ProductionQueueEngine {
         currentItem.status = 'Running';
         currentItem.startedAt = new Date().toISOString();
         currentItem.csvStatus = 'Writing';
+        const runningCell = this.stateManager.getCellById(currentItem.cellId);
+        if (runningCell) {
+          currentItem.workpieceSerialNumbers = runningCell.fixtures
+            .map(f => f.currentJobWorkSN)
+            .filter((s): s is string => !!s);
+          this.callbacks.onCellStart?.(runningCell);
+        }
         this.notifyUpdate();
 
         try {
-          // Execute cell simulation to authoritative completion
-          await this.simulationEngine.executeCell(currentItem.cellId, {
-            onStep: (step) => this.callbacks.onCellStep?.(step)
+          // Execute cell simulation to authoritative completion with live callbacks.
+          // Pass onCellComplete so executeCell fires it exactly once; do NOT fire it again here.
+          const ranToCompletion = await this.simulationEngine.executeCell(currentItem.cellId, {
+            queueId: this.queue.id,
+            onStep: (step) => this.callbacks.onCellStep?.(step),
+            onBeadComplete: (bead, fixture, robot) =>
+              this.callbacks.onBeadComplete?.(bead, fixture, robot, currentItem.cellId),
+            onFixtureComplete: (fixture) =>
+              this.callbacks.onFixtureComplete?.(fixture, currentItem.cellId),
+            onCellComplete: (completedCell) =>
+              this.callbacks.onCellComplete?.(completedCell)
           });
 
+          if (!ranToCompletion) {
+            // Incomplete run (stopped or otherwise did not finish) — do not mark Completed
+            currentItem.csvStatus = 'Failed';
+            this.notifyUpdate();
+            break;
+          }
+
           // Verify authoritative completion & CSV generation
-          const cellCsvs = this.csvWriter.getMetadataByCell(currentItem.cellId);
+          const completedCell = this.stateManager.getCellById(currentItem.cellId);
+          const cellCsvs = this.csvWriter.getMetadataByCell(currentItem.cellId, completedCell);
           currentItem.generatedCsvFiles = cellCsvs.map(c => c.fileName);
           currentItem.csvStatus = 'Completed';
           currentItem.status = 'Completed';
           currentItem.completedAt = new Date().toISOString();
+
+          // Bug 8: Fill workpiece serial numbers from fixtures
+          if (completedCell) {
+            currentItem.workpieceSerialNumbers = completedCell.fixtures
+              .map(f => f.currentJobWorkSN)
+              .filter((s): s is string => !!s);
+          }
 
           // Prepare next item as Ready
           if (nextIndex + 1 < this.queue.items.length) {
             this.queue.items[nextIndex + 1].status = 'Ready';
           }
 
+          // executeCell already updated cell status to Completed and fired onCellComplete.
+          // Do NOT call updateCellStatus or onCellComplete again here.
+
           this.notifyUpdate();
         } catch (cellErr: any) {
+          const isStop =
+            cellErr instanceof StopRequestedError ||
+            cellErr?.name === 'StopRequestedError' ||
+            this.stateManager.getCellById(currentItem.cellId)?.status === 'Stopped' ||
+            (this.queue.status as string) === 'Stopped';
+
+          if (isStop) {
+            currentItem.status = 'Stopped';
+            currentItem.completedAt = new Date().toISOString();
+            this.queue.status = 'Stopped';
+            const stoppedCell = this.stateManager.getCellById(currentItem.cellId);
+            if (stoppedCell) {
+              currentItem.workpieceSerialNumbers = stoppedCell.fixtures
+                .map(f => f.currentJobWorkSN)
+                .filter((s): s is string => !!s);
+              this.callbacks.onCellStop?.(stoppedCell);
+            }
+            this.notifyUpdate();
+            break;
+          }
+
           // Cell faulted!
           const errMsg = cellErr.message || 'Execution error';
           currentItem.status = 'Faulted';
           currentItem.error = errMsg;
           currentItem.csvStatus = 'Failed';
           currentItem.completedAt = new Date().toISOString();
+          const faultedCell = this.stateManager.getCellById(currentItem.cellId);
+          if (faultedCell) {
+            currentItem.workpieceSerialNumbers = faultedCell.fixtures
+              .map(f => f.currentJobWorkSN)
+              .filter((s): s is string => !!s);
+          }
 
           // Block subsequent cells
           for (let k = nextIndex + 1; k < this.queue.items.length; k++) {
@@ -310,8 +408,18 @@ export class ProductionQueueEngine {
           break; // Stop queue: Do NOT automatically start next cell!
         }
 
+        const hasRemainingItems = this.queue.items.some(
+          it => it.status !== 'Completed' && it.status !== 'Faulted' && it.status !== 'Stopped'
+        );
+
         if (this.isPaused) {
-          this.queue.status = 'Paused';
+          if (!hasRemainingItems) {
+            this.queue.status = 'Completed';
+            this.queue.completedAt = new Date().toISOString();
+          } else {
+            this.queue.status = 'Paused';
+          }
+          this.queue.pauseRequested = false;
           this.notifyUpdate();
           break;
         }
@@ -319,6 +427,23 @@ export class ProductionQueueEngine {
     } finally {
       this.isProcessing = false;
     }
+  }
+
+  public hasActiveQueueItem(cellId: string): boolean {
+    return this.queue.items.some(
+      it => it.cellId === cellId &&
+            it.status !== 'Completed' &&
+            it.status !== 'Stopped' &&
+            it.status !== 'Faulted'
+    );
+  }
+
+  public removeItemsForCell(cellId: string): void {
+    this.queue.items = this.queue.items.filter(it => it.cellId !== cellId);
+    this.queue.items.forEach((item, idx) => {
+      item.order = idx + 1;
+    });
+    this.notifyUpdate();
   }
 
   private notifyUpdate() {

@@ -9,8 +9,6 @@ import {
   ChevronDown, 
   FileSpreadsheet, 
   AlertTriangle,
-  CheckCircle,
-  Clock,
   Layers,
   ArrowRight
 } from 'lucide-react';
@@ -28,12 +26,8 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
 
   if (!queue) {
     return (
-      <div className="glass-panel p-6 text-center text-xs text-slate-400">
-        <div style={{
-          width: 20, height: 20, border: '2px solid rgba(0,245,255,0.2)',
-          borderTopColor: 'var(--cyan)', borderRadius: '50%',
-          animation: 'spin 0.8s linear infinite', margin: '0 auto 0.75rem'
-        }} />
+      <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500 shadow-sm">
+        <div className="w-5 h-5 border-2 border-slate-200 border-t-slate-800 rounded-full animate-spin mx-auto mb-3" />
         Connecting to Sequential Production Queue Engine...
       </div>
     );
@@ -55,6 +49,7 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
   const handlePause = async () => {
     try {
       setLoading(true);
+      setErrorMsg(null);
       await api.pauseQueue();
       onRefresh();
     } catch (err: any) {
@@ -67,6 +62,7 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
   const handleResume = async () => {
     try {
       setLoading(true);
+      setErrorMsg(null);
       await api.resumeQueue();
       onRefresh();
     } catch (err: any) {
@@ -142,13 +138,13 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
   );
 
   return (
-    <div className="glass-panel p-6 shadow-xl">
+    <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
       {/* Header & Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-sky-900/40">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200">
         <div>
           <div className="flex items-center gap-2 mb-1">
-            <span className="font-bold text-base text-white tracking-tight uppercase">
-              Sequential Multi-Cell Production Queue
+            <span className="font-bold text-base text-slate-900 tracking-tight">
+              Sequential Production Queue
             </span>
             <span className={`badge ${
               queue.status === 'Running' ? 'badge-running' : 
@@ -159,8 +155,8 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
               {queue.status}
             </span>
           </div>
-          <p className="text-xs text-slate-400">
-            Executes cells sequentially: Cell B starts strictly after Cell A completes all beads & CSV writes.
+          <p className="text-xs text-slate-500">
+            Executes cells sequentially: each cell starts strictly after the previous cell finishes all weld passes and writes CSV files.
           </p>
         </div>
 
@@ -170,7 +166,7 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
             <button
               onClick={handleStart}
               disabled={loading || queue.items.length === 0}
-              className="btn-primary text-xs py-2 px-4 shadow-lg shadow-cyan-500/20"
+              className="btn-primary text-xs py-2 px-4 shadow-sm"
             >
               <Play className="w-3.5 h-3.5 fill-current" /> Start Queue
             </button>
@@ -205,28 +201,28 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
       </div>
 
       {errorMsg && (
-        <div className="p-3 my-4 rounded-lg bg-rose-950/80 border border-rose-800 text-rose-300 text-xs flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+        <div className="p-3 my-4 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
           <span>{errorMsg}</span>
         </div>
       )}
 
       {/* Currently Executing Cell Banner */}
       {currentItem && (
-        <div className="my-4 p-3.5 rounded-xl border border-cyan-500/30 bg-cyan-950/20 flex items-center justify-between">
+        <div className="my-4 p-4 rounded-xl border border-blue-200 bg-blue-50/70 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-ping" />
+            <div className="w-2.5 h-2.5 rounded-full bg-blue-600 animate-pulse" />
             <div>
-              <div className="text-[10px] uppercase font-mono tracking-wider text-cyan-400">
-                ACTIVE QUEUE EXECUTION
+              <div className="text-[10px] uppercase font-mono tracking-wider text-blue-700 font-bold">
+                Active Execution
               </div>
-              <div className="text-sm font-bold text-white font-mono">
+              <div className="text-sm font-bold text-slate-900 font-mono">
                 Position #{currentItem.order}: {currentItem.cellName} ({currentItem.cellId})
               </div>
             </div>
           </div>
           <div className="flex items-center gap-2 text-xs font-mono">
-            <span className="text-slate-400">CSV Status:</span>
+            <span className="text-slate-500">CSV Status:</span>
             <span className={`badge ${
               currentItem.csvStatus === 'Writing' ? 'badge-running' :
               currentItem.csvStatus === 'Completed' ? 'badge-completed' :
@@ -239,18 +235,18 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
       )}
 
       {/* Queue Items Table */}
-      <div className="mt-4 space-y-2">
-        <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between mb-2">
+      <div className="mt-5 space-y-2.5">
+        <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center justify-between mb-2">
           <span>Scheduled Execution Sequence ({queue.items.length})</span>
           {availableToAdd.length > 0 && queue.status !== 'Running' && (
-            <div className="flex items-center gap-1">
-              <span className="text-[11px] text-slate-400">Queue Cell:</span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] text-slate-500 font-normal">Add Cell:</span>
               {availableToAdd.map(c => (
                 <button
                   key={c.id}
                   onClick={() => handleAddCell(c.id)}
                   disabled={loading}
-                  className="px-2 py-0.5 rounded bg-sky-950 border border-sky-800/80 text-[10px] text-cyan-300 hover:bg-sky-900 font-mono"
+                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 border border-slate-200 text-[10px] text-slate-800 font-mono font-medium transition-colors"
                 >
                   + {c.id}
                 </button>
@@ -260,7 +256,7 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
         </div>
 
         {queue.items.length === 0 ? (
-          <div className="p-8 text-center border border-dashed border-sky-900/40 rounded-xl text-slate-500 text-xs">
+          <div className="p-8 text-center bg-slate-50 border border-dashed border-slate-200 rounded-xl text-slate-400 text-xs">
             Queue is currently empty. Add cells to construct the sequential execution schedule.
           </div>
         ) : (
@@ -272,22 +268,22 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
                 key={item.queueItemId}
                 className={`p-3.5 rounded-xl border flex items-center justify-between transition-all ${
                   isRunning
-                    ? 'border-cyan-400 bg-cyan-950/30 shadow-lg shadow-cyan-950/40'
+                    ? 'border-blue-300 bg-blue-50/40 shadow-sm'
                     : isFaulted
-                    ? 'border-rose-700 bg-rose-950/30'
-                    : 'border-sky-900/30 bg-[#0c1427]/70'
+                    ? 'border-rose-200 bg-rose-50/50'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
                 }`}
               >
                 <div className="flex items-center gap-3">
                   {/* Position number */}
-                  <div className="w-7 h-7 rounded-lg bg-[#070c18] border border-sky-900/60 font-mono text-xs font-bold text-cyan-400 flex items-center justify-center">
+                  <div className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-200 font-mono text-xs font-bold text-slate-700 flex items-center justify-center">
                     {index + 1}
                   </div>
 
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="text-sm font-bold text-white tracking-tight">{item.cellName}</span>
-                      <span className="font-mono text-[10px] text-slate-400">({item.cellId})</span>
+                      <span className="text-sm font-bold text-slate-900 tracking-tight">{item.cellName}</span>
+                      <span className="font-mono text-[10px] text-slate-500">({item.cellId})</span>
                       <span className={`badge ${
                         item.status === 'Ready' ? 'badge-ready' :
                         item.status === 'Running' ? 'badge-running' :
@@ -300,7 +296,7 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
                     </div>
 
                     {item.error && (
-                      <div className="text-[11px] text-rose-400 mt-0.5">
+                      <div className="text-[11px] text-rose-600 mt-0.5">
                         Failure reason: {item.error}
                       </div>
                     )}
@@ -310,8 +306,8 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
                 <div className="flex items-center gap-3">
                   {/* CSV File Counter */}
                   {item.generatedCsvFiles.length > 0 && (
-                    <span className="text-xs font-mono text-cyan-300 flex items-center gap-1 bg-cyan-950/50 px-2 py-0.5 rounded border border-cyan-800/40">
-                      <FileSpreadsheet className="w-3.5 h-3.5" /> {item.generatedCsvFiles.length} files
+                    <span className="text-xs font-mono text-slate-700 flex items-center gap-1 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-slate-500" /> {item.generatedCsvFiles.length} files
                     </span>
                   )}
 
@@ -320,7 +316,7 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
                     <button
                       onClick={() => handleRetry(item.cellId)}
                       disabled={loading}
-                      className="px-2.5 py-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-xs flex items-center gap-1 hover:bg-amber-500/30"
+                      className="px-2.5 py-1 rounded bg-amber-50 text-amber-700 border border-amber-200 text-xs flex items-center gap-1 hover:bg-amber-100"
                     >
                       <RotateCcw className="w-3.5 h-3.5" /> Retry Cell
                     </button>
@@ -332,14 +328,16 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
                       <button
                         onClick={() => moveItem(index, 'UP')}
                         disabled={index === 0 || loading}
-                        className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-20"
+                        className="p-1 rounded text-slate-400 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-20 transition-colors"
+                        title="Move Up"
                       >
                         <ChevronUp className="w-4 h-4" />
                       </button>
                       <button
                         onClick={() => moveItem(index, 'DOWN')}
                         disabled={index === queue.items.length - 1 || loading}
-                        className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-20"
+                        className="p-1 rounded text-slate-400 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-20 transition-colors"
+                        title="Move Down"
                       >
                         <ChevronDown className="w-4 h-4" />
                       </button>

@@ -11,6 +11,7 @@ Welding Shop-Floor Simulator - Server Engine
 | **Runtime & Language** | Node.js (v18+) + TypeScript 5 | High-throughput asynchronous server |
 | **HTTP Framework** | Fastify | Low-overhead REST API server (port 3001) |
 | **WebSocket Engine** | `@fastify/websocket` + `ws` | Real-time event streaming (`/ws`) |
+| **Part Routing Engine** | TypeScript State Machine | Autonomous inter-cell part transfer, quality gating & queue coordination |
 | **Industrial Messaging** | WAMP (WebSocket Application Messaging Protocol) | Barcode scan ingestion over `/barcode` topic |
 | **File I/O Engine** | Node `fs` & `path` | Panasonic controller byte-exact CSV writing |
 | **Watcher & Dev** | `tsx` | TypeScript execution without pre-compilation step |
@@ -26,25 +27,34 @@ graph TD
     BarcodeScanner([Physical / Simulated Barcode Gun]) -->|WAMP Publish| WampBroker[WAMP Router / Routerless Mock]
 
     subgraph FastifyServer [Fastify Server Core]
-        Routes[Route Handlers: cells, queue, equipment, csv, barcode, traceability]
+        Routes[Route Handlers: cells, queue, equipment, routing, csv, barcode, traceability]
     end
 
     Routes --> StateMgr[ShopFloorStateManager]
     Routes --> EquipMgr[EquipmentManager]
     Routes --> QueueEngine[ProductionQueueEngine]
     Routes --> SimEngine[WeldingSimulationEngine]
+    Routes --> RoutingEngine[PartRoutingEngine]
     Routes --> CsvWriter[PanasonicCsvWriter]
     Routes --> WampService[WampClientService]
 
     WsEndpoint --> WsHandler[WebSocketHandler]
     WsHandler --> StateMgr
     WsHandler --> QueueEngine
+    WsHandler --> RoutingEngine
+    WsHandler --> EquipMgr
 
     QueueEngine -->|Orchestrates| SimEngine
+    RoutingEngine -->|Inter-Cell Dispatch| SimEngine
+    RoutingEngine -->|Hardware Lock Check| EquipMgr
+    RoutingEngine -->|State & Workpiece Tracking| StateMgr
+
     SimEngine -->|100ms Telemetry Tick| WsHandler
     SimEngine -->|Weld Bead Done| CsvWriter
     SimEngine -->|Hardware Lock Check| EquipMgr
     SimEngine -->|State Updates| StateMgr
+
+    QueueEngine -->|Cell Complete Event| RoutingEngine
 
     CsvWriter --> DiskStorage[(File System: data/csv-output/<ControllerSN>/)]
 ```
@@ -107,11 +117,65 @@ Kyunki shop floor par physical robots aur fixtures limited hote hain, do cells e
 
 ### Workflow 3: Panasonic Controller CSV Generation Handshake
 Har cell run ke baad backend exact Panasonic byte format me files disk par save karta hai:
-- Directory: `data/csv-output/<ControllerSerialNumber>/`
+- Directory: `<backendDir>/data/csv-output/<ControllerSerialNumber>/` (overridable via `CSV_OUTPUT_DIR` environment variable)
 - Files generated:
-  1. **`WELDEVLOG.csv`**: Daily append log containing cumulative arc times, wire consumption, and alarm codes.
-  2. **`OPREVLOG.csv`**: Operator actions log (Program selection, E-STOP events, run start/stop).
-  3. **`<JobWorkSN>_B<BeadNum>_WAVE.csv`**: Exact 8-line header with 100ms sampling telemetry data (Time, Current, Voltage, WireFeed).
+  1. **Daily WELDEVLOG (`YYYYMMDDWELDEVLOG00.csv`)**: Exact 109-column OEM append log containing per-weld timing, arc monitor parameters, wire consumption, and alarm codes.
+  2. **Daily OPREVLOG (`YYYYMMDDOPREVLOG00.csv`)**: Operational events log with columns `DateTime,EventCode,EventDescription,OperatorId,Details`.
+  3. **Waveform Telemetry (`W<10-digit WorkSN><YYYYMMDDHHMMSS>[_ms][_counter].csv`)**: Exact 8-line header with 100ms physical sampling telemetry time-series (`Time_s,Current_A,Voltage_V,WireFeed_m_min,GasFlow_L_min`).
+
+#### Timestamp Convention:
+- **Inside CSV files**: All timestamps use local time `YYYY-MM-DD HH:mm:ss.SSS` (e.g. OPREVLOG `DateTime` column and Waveform `TIMESTAMP` header line), ensuring that row events near midnight align with the local date of the file name.
+- **In API Metadata & WebSocket Payloads**: Standard ISO 8601 strings (`.toISOString()`) are preserved for API consistency (`createdAt`, `startedAt`, `completedAt`, `timestamp`, `scannedAt`).
+
+---
+
+### Workflow 4: Autonomous Multi-Cell Part Routing & Inter-Cell Transfer
+Jab ek product (e.g. `BC-CHASSIS-2026-9042`) multi-stage production line se gujarta hai (Cell 1: Tack Weld -> Cell 2: Main Weld -> Cell 3: Final Weld):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Op as Barcode Gun / Operator
+    participant RE as PartRoutingEngine
+    participant C1 as Cell 1 (Stage 1)
+    participant C2 as Cell 2 (Stage 2)
+    participant EM as EquipmentManager
+    participant WS as WebSocketHandler
+
+    Op->>RE: POST /api/routing/workpieces/assign (WorkpieceId, RouteId)
+    RE->>RE: Assign to Route & Set Status: "In_Cell" (Cell 1)
+    RE->>C1: Trigger Stage 1 Welding Operation
+    RE->>WS: Broadcast ROUTING_UPDATED & ROUTING_EVENT
+
+    Note over C1: Cell 1 completes beads & generates CSV
+    C1->>RE: handleCellProductionCompleted(Cell 1)
+
+    RE->>RE: Quality Gate: Verify 100% complete, CSV exists, no alarms
+    
+    alt Next Destination Cell 2 is Available & Ready
+        RE->>EM: Check Hardware Availability & Locks for Cell 2
+        RE->>RE: Transfer Workpiece to Cell 2 (Status: "Transferring" -> "In_Cell")
+        RE->>C2: Automatically Start Stage 2 Welding
+        RE->>WS: Broadcast ROUTING_UPDATED
+    else Cell 2 is Busy or Maintenance
+        RE->>RE: Place Workpiece in Holding State: "Waiting_For_Destination"
+        RE->>WS: Broadcast ROUTING_EVENT ("Workpiece waiting for Cell 2")
+        Note over RE: Background Auto-Retry Watcher (every 2.5s)
+        RE->>RE: Detect Cell 2 became Idle & Available
+        RE->>C2: Initiate Transfer & Start Stage 2
+    end
+
+    Note over C2: Final stage completed
+    C2->>RE: handleCellProductionCompleted(Cell 2)
+    RE->>RE: Mark Workpiece: "Completed" & Log to Production Routing History
+    RE->>WS: Broadcast ROUTING_UPDATED ("Route Completed")
+```
+
+#### Key Rules of Part Routing:
+1. **Quality Interlock**: Ek cell se agle cell me tabhi part transfer hoga jab current cell ke saare beads complete honge, Panasonic CSV output disk par verify hogi, aur koi unresolved alarm nahi hoga.
+2. **Buffer / Holding States**: Agar agla cell busy ho, to part drop nahi hota; wo `Waiting_For_Destination` buffer state me hold ho jata hai. Backend ka background watcher auto-retry karke cell free hote hi aage push karta hai.
+3. **Collision Avoidance**: Agar destination cell me koi aur part process ho raha hai, transfer interlock activate ho jata hai aur system fault event log karta hai.
+4. **Manual Recovery**: Operator dashboard se directly `POST /api/routing/workpieces/clear-fault` call karke faulted part ko recover kar sakta hai.
 
 ---
 
@@ -157,53 +221,189 @@ Har cell run ke baad backend exact Panasonic byte format me files disk par save 
     - `reorderQueue(orderedQueueItemIds)`
     - `retryCell(cellId)`
 
-#### 5. `PanasonicCsvWriter` (`services/csv-writer.ts`)
-- Ensures file structure compatibility with industrial Panasonic robot controllers:
-  - Prepares directories under `data/csv-output/<controllerSN>/`.
-  - Writes standard 8-line Panasonic header:
+#### 5. `PartRoutingEngine` (`services/routing-engine.ts`)
+- Autonomous multi-stage line routing & workpiece lifecycle manager:
+  - Internal Stores:
+    - `routes: Map<string, ProductionRoute>`
+    - `workpieces: Map<string, WorkpieceRoutingState>`
+    - `transferHistory: RoutingTransferRecord[]`
+    - `processedCompletions: Set<string>`
+  - Autonomous Features:
+    - `startAutoRetryWatcher()`: 2500ms background periodic poll that scans for holding workpieces (`Waiting_For_Destination`) and automatically resumes transfer when destination cells clear.
+    - `handleBarcodeScanned(cellId, barcode)`: Correlates incoming WAMP/REST scans to predefined part routes.
+    - `handleCellProductionCompleted(cell)`: Intercepts simulation completion, verifies CSVs on disk, checks alarms, and auto-dispatches to the next cell.
+  - Methods:
+    - `getAllRoutes()`: `ProductionRoute[]`
+    - `getRouteById(routeId)`: `ProductionRoute | undefined`
+    - `createRoute(data)`: `ProductionRoute`
+    - `updateRoute(routeId, updates)`: `ProductionRoute`
+    - `deleteRoute(routeId)`: `boolean`
+    - `getAllWorkpieces()`: `WorkpieceRoutingState[]`
+    - `getWorkpieceById(workpieceId)`: `WorkpieceRoutingState | undefined`
+    - `registerWorkpieceToRoute(workpieceId, routeId)`: `WorkpieceRoutingState`
+    - `transferWorkpiece(workpieceId)`: Manual transfer trigger
+    - `clearWorkpieceFault(workpieceId)`: Alarm reset and route resume
+
+#### 6. `PanasonicCsvWriter` (`services/csv-writer.ts`)
+- Ensures byte-level file structure compatibility with industrial Panasonic robot controllers:
+  - Prepares directories under `<backendDir>/data/csv-output/<controllerSN>/` (override via `CSV_OUTPUT_DIR` environment variable).
+  - **Daily WELDEVLOG (`YYYYMMDDWELDEVLOG00.csv`)**:
+    - Row 1: `Panasonic Weld Event Log,2,Controller S/N,<controllerSN>,,,,,...`
+    - Row 2: Exact 109-column OEM header (`Year(log timing),Month(log timing),Day(log timing),Hour(log timing),Minute(log timing),Second(log timing),Work S/N,...Special weld method`)
+    - Data rows: Local calendar integer values, commanded and actual currents/voltages, wire feed odometer, arc monitor deviations, torch ON/OFF timestamps, and alarm codes.
+  - **Daily OPREVLOG (`YYYYMMDDOPREVLOG00.csv`)**:
+    - Header: `DateTime,EventCode,EventDescription,OperatorId,Details`
+    - Data rows: Local `YYYY-MM-DD HH:mm:ss.SSS` timestamp, event code (e.g. `EVT_AUTO_START`, `EVT_AUTO_COMPLETE`, `EVT_ALARM_FAULT`, `EVT_EMERGENCY_STOP`), event description, operator ID, and details.
+  - **Exact 8-line Waveform Header (`W<10-digit WorkSN><YYYYMMDDHHMMSS>[_ms][_counter].csv`)**:
     ```csv
-    PANASONIC ROBOT WELDING CONTROLLER WAVEFORM FILE
-    CONTROLLER SERIAL: SN-CTRL-98421
-    WORKPIECE SN: 1234567890
-    BEAD NUMBER: 1
-    SAMPLE INTERVAL: 100ms
-    CH1: CURRENT(A), CH2: VOLTAGE(V), CH3: WIRE(m/min)
-    [DATA START]
-    TIME_MS,CURRENT,VOLTAGE,WIRE_FEED,GAS_FLOW
+    [HEADER]
+    FILE_FORMAT=PANASONIC_WAVEFORM_V2
+    ROBOT_MODEL=Panasonic TM-1400
+    CONTROLLER_SN=SN-CTRL-98421
+    PROGRAM_NO=PRG-01
+    BEAD_NO=1
+    SAMPLING_INTERVAL_MS=100
+    TIMESTAMP=2026-11-20 18:30:00.000
+    Time_s,Current_A,Voltage_V,WireFeed_m_min,GasFlow_L_min
     ```
-  - Appends to daily `WELDEVLOG.csv` and `OPREVLOG.csv`.
+    Followed by 100ms physical time-series sample rows with realistic physical noise fluctuations.
 
 ---
 
-### B. Directory Structure
+### B. REST API Endpoints Specification
+
+#### Cells & Execution Management
+| Method | Endpoint | Description |
+|---|---|---|
+| **GET** | `/api/health` | System health check and uptime timestamp |
+| **GET** | `/api/cells` | Fetch list of all configured cells |
+| **GET** | `/api/cells/:cellId` | Fetch cell details by ID |
+| **POST** | `/api/cells` | Create new cell (validates `id` and `name`; allows extra fields) |
+| **PUT** | `/api/cells/:cellId` | Update cell configuration (refuses if cell is Queued/Running) |
+| **DELETE** | `/api/cells/:cellId` | Delete cell (refuses 400 if active in queue; cleans up finished items) |
+| **POST** | `/api/cells/:cellId/manual-start` | Synchronous pre-checks (409 if simulating/faulted/locked/queue running); optional `fixtureId` parameter |
+| **POST** | `/api/cells/:cellId/stop` | Immediate operator stop (locks released, cell status Stopped) |
+| **POST** | `/api/cells/:cellId/fault` | Injects fault with optional `fixtureId` and `reason` |
+| **POST** | `/api/cells/:cellId/clear-fault` | Clears fault state, resets cell/equipment to Ready, broadcasts `FAULT_CLEARED` |
+| **PUT** | `/api/cells/:cellId/sequence` | Update cell operation step sequence |
+| **POST** | `/api/cells/:cellId/validate-sequence` | Validate cell operation sequence |
+
+#### Production Queue & History
+| Method | Endpoint | Description |
+|---|---|---|
+| **GET** | `/api/production/queues` | Current queue status, items array, `pauseRequested: boolean` |
+| **POST** | `/api/production/queues/items` | Set complete queue item sequence (`items: Array<{ cellId, order }>`) |
+| **POST** | `/api/production/queues/add-cell` | Append cell to execution queue (`cellId: string`) |
+| **POST** | `/api/production/queues/reorder` | Reorder execution sequence (`orderedItemIds: string[]`) |
+| **POST** | `/api/production/queues/start` | Start sequential queue execution |
+| **POST** | `/api/production/queues/pause` | Pause queue at next cell boundary (`pauseRequested: true` during run) |
+| **POST** | `/api/production/queues/resume` | Resume paused queue, clears `pauseRequested` |
+| **POST** | `/api/production/queues/stop` | Stop queue execution and clear `pauseRequested` |
+| **POST** | `/api/production/queues/retry` | Clear cell fault and retry execution in queue (`cellId: string`) |
+| **GET** | `/api/production/history` | Historical execution records (`ProductionHistoryRecord[]`) |
+| **GET** | `/api/events` | Audit event logs with level and timestamp |
+
+#### Panasonic CSV File Outputs & Traceability
+| Method | Endpoint | Description |
+|---|---|---|
+| **GET** | `/api/csv-output` | Query CSV metadata store (supports `cellId` and `controllerSN` filters; matches scanned disk files by robot controller serial numbers) |
+| **GET** | `/api/csv-output/content?path=...` | Read CSV file content. Validates that `path` is within `config.csvOutputDir` via `realpath` and `path.relative`. Returns **403** for traversal attempts or non-CSV files; **404** if file does not exist |
+| **POST** | `/api/csv-output/append-raw` | Append raw 109-column OEM WELDEVLOG record |
+| **GET** | `/api/traceability/:workSN` | Retrieve all associated WELDEVLOG and WAVEFORM CSVs and `beadRecordsCount` |
+
+#### Equipment & Barcode
+| Method | Endpoint | Description |
+|---|---|---|
+| **GET** | `/api/equipment` | List equipment items & active hardware locks |
+| **GET** | `/api/equipment/availability` | List available vs in-use robots and fixtures |
+| **POST** | `/api/equipment` | Register equipment into factory pool (`id`, `type`, `name`) |
+| **POST** | `/api/barcode/scan` | Ingest barcode scan (`{ cellId, barcode }`). Returns `{ id, cellId, barcode, scannedAt, publishedSuccessfully, reason?: 'WAMP disabled' \| 'WAMP publish not implemented' }` |
+| **GET** | `/api/barcode/history` | Barcode scan log history |
+
+#### Autonomous Part Routing
+| Method | Endpoint | Description |
+|---|---|---|
+| **GET** | `/api/routing` | List defined multi-cell part routes |
+| **GET** | `/api/routing/:routeId` | Fetch route by ID |
+| **POST** | `/api/routing` | Create new route |
+| **PUT** | `/api/routing/:routeId` | Update route |
+| **DELETE** | `/api/routing/:routeId` | Delete route |
+| **GET** | `/api/routing/workpieces` | List routed workpieces and transfer statuses |
+| **GET** | `/api/routing/workpieces/:id` | Fetch specific workpiece routing state |
+| **POST** | `/api/routing/workpieces/assign` | Assign workpiece barcode to route |
+| **POST** | `/api/routing/workpieces/transfer` | Advance workpiece along route |
+| **POST** | `/api/routing/workpieces/clear-fault` | Clear route interlock fault |
+| **GET** | `/api/routing/history` | Part transfer audit history |
+
+---
+
+### C. System Infrastructure & Robustness Features
+
+1. **Path Resolution & Overrides**:
+   - Anchored to backend directory via `fileURLToPath(import.meta.url)`. Running from repository root or `backend/` always targets the identical `data/csv-output` and `data/storage` folders.
+   - Optional environment variables `CSV_OUTPUT_DIR` and `STORAGE_DIR` override storage locations.
+2. **Fastify Logger & Global Error Handler**:
+   - Structured JSON logging enabled at `warn` (production) or `info` (development).
+   - Global error handler intercepts unhandled exceptions and formats standard `{ error: message }` responses.
+3. **Request Body Validation**:
+   - Strict validation on required fields and datatypes on all POST/PUT routes returns HTTP 400 with descriptive error messages.
+   - Extra unknown fields are allowed for forward-compatibility with client payloads.
+4. **Queue Lifecycle & Pause Boundary**:
+   - `pauseQueue()` transitions status to `Paused` at cell boundary; during active execution, status remains `Running` with `pauseRequested: true`.
+   - `resumeQueue()` and `stopQueue()` clear `pauseRequested`.
+5. **Path Traversal Security**:
+   - `GET /api/csv-output/content` uses `path.relative` and `fs.realpath` containment verification. Sibling directories, symlinks targeting outside folders, and relative traversal sequences return HTTP 403; non-existent files return HTTP 404.
+
+---
+
+### C. WebSocket Streaming Events (`/ws`)
+
+| Event Type | Direction | Payload Description |
+|---|---|---|
+| `SNAPSHOT` | Server -> Client | Full initial state hydration (cells, queue, equipment, routes) |
+| `CELL_UPDATED` | Server -> Client | Single cell state mutation (status, progress, current bead) |
+| `SIMULATION_STEP` | Server -> Client | 100ms real-time electrical telemetry (A, V, Wire, Temp) |
+| `QUEUE_UPDATED` | Server -> Client | Queue state transition, item progress, or sequence shift |
+| `ROUTING_UPDATED` | Server -> Client | Full routing update (active routes, workpieces, history) |
+| `ROUTING_EVENT` | Server -> Client | Discrete routing audit events (`WORKPIECE_TRANSFERRED`, `ROUTING_BLOCKED`, etc.) |
+| `FAULT_INJECTED` | Server -> Client | E-STOP, interlock trip, or hardware conflict alert |
+| `EQUIPMENT_UPDATED`| Server -> Client | Hardware pool lock/availability status changes |
+
+---
+
+### D. Directory Structure
 
 ```text
 backend/
-├── package.json                 # Dependencies (Fastify, ws, tsx)
+├── package.json                 # Dependencies (Fastify, ws, tsx, vitest)
 ├── tsconfig.json                # TypeScript ESNext config
 ├── data/                        # Persistent output storage
 │   ├── csv-output/              # Controller folders: <SN>/
 │   └── storage/                 # State persistence backups
 ├── src/
-│   ├── server.ts                # Fastify app initialization & listen
+│   ├── server.ts                # Fastify app initialization, route wiring & listen
 │   ├── config/
 │   │   └── index.ts             # Port 3001, storage paths, WAMP config
 │   ├── models/
-│   │   └── types.ts             # Domain models (Cell, Robot, Fixture, Queue)
+│   │   └── types.ts             # Domain models (Cell, Robot, Fixture, Queue, Routing)
 │   ├── services/
-│   │   ├── state-manager.ts     # In-memory cell & event state
+│   │   ├── state-manager.ts     # In-memory cell, history & event state
 │   │   ├── equipment-manager.ts # Hardware registry & reservation locks
-│   │   ├── simulation-engine.ts # 100ms weld simulation engine
+│   │   ├── simulation-engine.ts # 100ms physics & telemetry simulation engine
 │   │   ├── queue-engine.ts      # Multi-cell sequential executor
+│   │   ├── routing-engine.ts    # Autonomous multi-stage routing engine & holding watcher
 │   │   ├── csv-writer.ts        # Panasonic byte-accurate CSV generator
 │   │   └── wamp-client.ts       # Industrial WAMP pub/sub handler
 │   ├── websocket/
-│   │   └── ws-handler.ts        # WebSocket connection & event broadcast
-│   └── routes/
-│       ├── cells.ts             # /api/cells (CRUD & manual start/stop)
-│       ├── queue.ts             # /api/queue (start, pause, reorder, retry)
-│       ├── equipment.ts         # /api/equipment (register, locks)
-│       ├── csv.ts               # /api/csv (metadata list, file content preview)
-│       ├── barcode.ts           # /api/barcode (scan publication)
-│       └── traceability.ts      # /api/traceability (workpiece lookup)
+│   │   └── ws-handler.ts        # WebSocket connection & event broadcast hub
+│   ├── routes/
+│   │   ├── cells.ts             # /api/cells (CRUD & manual start/stop)
+│   │   ├── queue.ts             # /api/queue (start, pause, reorder, retry)
+│   │   ├── routing.ts           # /api/routing (routes, workpieces, transfers)
+│   │   ├── equipment.ts         # /api/equipment (register, locks)
+│   │   ├── csv.ts               # /api/csv (metadata list, file preview)
+│   │   ├── barcode.ts           # /api/barcode (scan publication)
+│   │   └── traceability.ts      # /api/traceability (workpiece lookup)
+│   └── tests/
+│       └── simulator.test.ts    # Vitest simulation test suite (15 unit tests)
 ```

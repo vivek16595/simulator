@@ -3,7 +3,7 @@
  * Hierarchy: Cell -> Robots -> Fixtures -> Programs -> Sub-programs -> Beads
  */
 
-export type EntityStatus = 'Draft' | 'Idle' | 'Ready' | 'Queued' | 'Running' | 'Completed' | 'Faulted' | 'Stopped';
+export type EntityStatus = 'Draft' | 'Idle' | 'Ready' | 'Queued' | 'Running' | 'Completed' | 'Done' | 'Faulted' | 'Stopped';
 export type QueueItemStatus = 'Waiting' | 'Ready' | 'Running' | 'Completed' | 'Faulted' | 'Blocked' | 'Stopped';
 export type QueueOverallStatus = 'Idle' | 'Running' | 'Paused' | 'Completed' | 'Faulted' | 'Stopped';
 export type CsvWriteStatus = 'Pending' | 'Writing' | 'Completed' | 'Failed';
@@ -42,6 +42,17 @@ export interface FixtureAssignment {
   fixtureId: string;
   robotIds: string[];
   programId: string;
+}
+
+export interface OperationStep {
+  id: string;
+  stepNumber: number;
+  name: string;
+  fixtureId: string;
+  robotIds: string[];
+  programId: string;
+  description?: string;
+  status?: 'Pending' | 'Running' | 'Completed' | 'Faulted';
 }
 
 export interface Robot {
@@ -89,6 +100,8 @@ export interface Cell {
   fixtures: Fixture[];
   programs: WeldingProgram[];
   assignments: FixtureAssignment[];
+  operationSequence?: OperationStep[];
+  targetPartName?: string;
   createdAt: string;
   lastRunAt?: string;
   faultMessage?: string;
@@ -127,6 +140,7 @@ export interface ProductionQueue {
   currentItemIndex: number;
   startedAt?: string;
   completedAt?: string;
+  pauseRequested?: boolean;
 }
 
 export interface CsvFileMetadata {
@@ -136,6 +150,7 @@ export interface CsvFileMetadata {
   controllerSN: string;
   cellId: string;
   workSN?: string;
+  workSNs?: string[];   // accumulated list for daily WELDEVLOG/OPREVLOG (one per bead written)
   beadNumber?: number;
   createdAt: string;
   path: string;
@@ -149,6 +164,7 @@ export interface BarcodeScanRecord {
   barcode: string;
   scannedAt: string;
   publishedSuccessfully: boolean;
+  reason?: string;
   associatedWorkSN?: string;
   productionQueueId?: string;
 }
@@ -168,18 +184,83 @@ export interface ProductionHistoryRecord {
   faultReason?: string;
 }
 
+export interface RouteStep {
+  stepNumber: number;
+  cellId: string;
+  cellName?: string;
+  requiredOperation?: string;
+}
+
+export interface ProductionRoute {
+  id: string;
+  name: string;
+  description?: string;
+  partId?: string; // target workpiece/part ID or prefix
+  steps: RouteStep[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WorkpieceRoutingStatus =
+  | 'Pending'
+  | 'In_Cell'
+  | 'Processing'
+  | 'Ready_For_Routing'
+  | 'Transferring'
+  | 'Waiting_For_Destination'
+  | 'Completed'
+  | 'Blocked'
+  | 'Faulted';
+
+export interface WorkpieceRoutingState {
+  workpieceId: string;
+  routeId: string;
+  routeName: string;
+  currentStepIndex: number; // 0-based index into route.steps
+  currentCellId: string;
+  currentCellName: string;
+  nextDestinationCellId?: string;
+  nextDestinationCellName?: string;
+  status: WorkpieceRoutingStatus;
+  progressPct: number; // 0 to 100% across the overall route
+  lastTransferTime?: string;
+  faultReason?: string;
+  holdingState?: boolean;
+  history: RoutingTransferRecord[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RoutingTransferRecord {
+  id: string;
+  workpieceId: string;
+  routeId: string;
+  fromCellId: string;
+  fromCellName: string;
+  toCellId: string;
+  toCellName: string;
+  stepNumber: number;
+  transferTime: string;
+  result: 'Success' | 'Blocked' | 'Failed' | 'Waiting';
+  errorReason?: string;
+  csvVerified: boolean;
+  verifiedCsvFiles?: string[];
+}
+
 export interface WebSocketMessage {
-  type: 
-    | 'SNAPSHOT'
-    | 'CELL_UPDATED'
-    | 'FIXTURE_UPDATED'
-    | 'ROBOT_UPDATED'
-    | 'QUEUE_UPDATED'
-    | 'SIMULATION_STEP'
-    | 'CSV_GENERATED'
-    | 'FAULT_INJECTED'
-    | 'FAULT_CLEARED'
-    | 'BARCODE_SCANNED';
+  type:
+  | 'SNAPSHOT'
+  | 'CELL_UPDATED'
+  | 'FIXTURE_UPDATED'
+  | 'ROBOT_UPDATED'
+  | 'QUEUE_UPDATED'
+  | 'SIMULATION_STEP'
+  | 'CSV_GENERATED'
+  | 'FAULT_INJECTED'
+  | 'FAULT_CLEARED'
+  | 'BARCODE_SCANNED'
+  | 'ROUTING_UPDATED'
+  | 'ROUTING_EVENT';
   payload: any;
   timestamp: string;
 }

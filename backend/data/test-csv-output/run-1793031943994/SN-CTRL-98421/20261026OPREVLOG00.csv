@@ -1,3 +1,0 @@
-DateTime,EventCode,EventDescription,OperatorId,Details
-2026-10-26T16:25:43.997Z,EVT_AUTO_START,"Automatic cell production started",AUTO_OP_01,"Cell: Primary Robotic Welding Cell 1"
-2026-10-26T16:25:44.234Z,EVT_AUTO_COMPLETE,"Cell production run successfully completed",AUTO_OP_01,""

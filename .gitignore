@@ -7,8 +7,15 @@ dist/
 build/
 */dist/
 */build/
+backend/dist/
+frontend/dist/
+
+# Backend generated CSV/data output (keep .gitkeep)
+backend/data/*
+!backend/data/.gitkeep
 
 # Local Environment & Secrets
+
 .env
 .env.*
 !.env.example

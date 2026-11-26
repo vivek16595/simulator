@@ -1,4 +1,4 @@
-import { Cell, Fixture, Robot, WeldBead, WeldingProgram } from '../models/types.js';
+import { Cell, Fixture, Robot, WeldBead, WeldingProgram, OperationStep } from '../models/types.js';
 import { PanasonicCsvWriter } from './csv-writer.js';
 import { EquipmentManager } from './equipment-manager.js';
 import { ShopFloorStateManager } from './state-manager.js';
@@ -7,12 +7,30 @@ export interface SimulationCallbacks {
   onStep?: (data: any) => void;
   onBeadComplete?: (bead: WeldBead, fixture: Fixture, robot: Robot) => void;
   onFixtureComplete?: (fixture: Fixture) => void;
+  onStepComplete?: (step: OperationStep, cell: Cell) => void;
   onCellComplete?: (cell: Cell) => void;
   onFault?: (error: Error, cellId: string, fixtureId?: string) => void;
+  queueId?: string;
+}
+
+export class StopRequestedError extends Error {
+  constructor(message: string = 'Production stopped by operator') {
+    super(message);
+    this.name = 'StopRequestedError';
+  }
+}
+
+interface ActiveJob {
+  runId: number;
+  abortController: AbortController;
+  isRunning: boolean;
+  stopRequested: boolean;
+  safeReleaseEquipment: () => void;
 }
 
 export class WeldingSimulationEngine {
-  private activeJobs: Map<string, { abortController: AbortController; isRunning: boolean }> = new Map();
+  private activeJobs: Map<string, ActiveJob> = new Map();
+  private runCounter: number = 0;
   private speedMultiplier: number = 1.0;
 
   constructor(
@@ -30,10 +48,15 @@ export class WeldingSimulationEngine {
     return !!(job && job.isRunning);
   }
 
+  public getEquipmentManager(): EquipmentManager {
+    return this.equipmentManager;
+  }
+
   /**
    * Executes a complete cell simulation run through its assigned fixtures, programs, and beads.
+   * If targetFixtureId is specified, only that fixture's assignment is executed.
    */
-  public async executeCell(cellId: string, callbacks: SimulationCallbacks = {}): Promise<boolean> {
+  public async executeCell(cellId: string, callbacks: SimulationCallbacks = {}, targetFixtureId?: string): Promise<boolean> {
     const cell = this.stateManager.getCellById(cellId);
     if (!cell) {
       throw new Error(`Cell '${cellId}' not found.`);
@@ -57,26 +80,153 @@ export class WeldingSimulationEngine {
       throw new Error(`Cannot start Cell '${cellId}': Robot '${faultedRobot.name}' is Faulted (${faultedRobot.faultMessage || 'Faulted'}).`);
     }
 
+    // Bug 4 reset: At the start of every executeCell, reset:
+    // bead.status='Pending', fixture.progressPct=0, fixture.currentBeadIndex=0, faultMessage cleared on fixtures and robots, robot.arcOn=false.
+    for (const prog of cell.programs) {
+      for (const sub of prog.subPrograms) {
+        for (const bead of sub.beads) {
+          bead.status = 'Pending';
+        }
+      }
+    }
+    for (const f of cell.fixtures) {
+      f.progressPct = 0;
+      f.currentBeadIndex = 0;
+      f.faultMessage = undefined;
+    }
+    for (const r of cell.robots) {
+      r.faultMessage = undefined;
+      r.arcOn = false;
+    }
+    cell.faultMessage = undefined;
+
+    // Track execution run and release idempotency
+    const runId = ++this.runCounter;
+    let equipmentReleased = false;
+
+    const safeReleaseEquipment = () => {
+      if (equipmentReleased) return;
+      equipmentReleased = true;
+      const currentJob = this.activeJobs.get(cellId);
+      if (!currentJob || currentJob.runId === runId) {
+        this.equipmentManager.releaseEquipmentForCell(cellId);
+      }
+    };
+
+    // Determine execution steps: use configured operationSequence if present, otherwise fallback to assignments
+    const hasSequence = Array.isArray(cell.operationSequence) && cell.operationSequence.length > 0;
+    let executionSteps: OperationStep[] = hasSequence
+      ? [...cell.operationSequence!]
+      : cell.assignments.map((a, idx) => ({
+          id: `STEP-${idx + 1}`,
+          stepNumber: idx + 1,
+          name: `Operation Step ${idx + 1}`,
+          fixtureId: a.fixtureId,
+          robotIds: a.robotIds,
+          programId: a.programId,
+          status: 'Pending'
+        }));
+
+    if (targetFixtureId) {
+      executionSteps = executionSteps.filter(s => s.fixtureId === targetFixtureId);
+      if (executionSteps.length === 0) {
+        const assign = cell.assignments.find(a => a.fixtureId === targetFixtureId);
+        if (assign) {
+          executionSteps = [{
+            id: `STEP-TARGET-${targetFixtureId}`,
+            stepNumber: 1,
+            name: `Targeted Step for ${targetFixtureId}`,
+            fixtureId: assign.fixtureId,
+            robotIds: assign.robotIds,
+            programId: assign.programId,
+            status: 'Pending'
+          }];
+        } else {
+          throw new Error(`Fixture '${targetFixtureId}' is not assigned in Cell '${cellId}'.`);
+        }
+      }
+    }
+
+    if (executionSteps.length === 0) {
+      throw new Error(`Cell '${cellId}' has no operation sequence steps or assignments to execute.`);
+    }
+
+    const activeFixtureIds = new Set(executionSteps.map(s => s.fixtureId));
+    const activeRobotIds = new Set(executionSteps.flatMap(s => s.robotIds));
+
     // 1. Reserve equipment
-    const robotIds = cell.robots.map(r => r.id);
-    const fixtureIds = cell.fixtures.map(f => f.id);
+    const robotIds = targetFixtureId ? Array.from(activeRobotIds) : cell.robots.map(r => r.id);
+    const fixtureIds = targetFixtureId ? Array.from(activeFixtureIds) : cell.fixtures.map(f => f.id);
     this.equipmentManager.reserveEquipmentForCell(cellId, robotIds, fixtureIds);
 
     // Setup abort controller
     const abortCtrl = new AbortController();
-    this.activeJobs.set(cellId, { abortController: abortCtrl, isRunning: true });
+    const job: ActiveJob = {
+      runId,
+      abortController: abortCtrl,
+      isRunning: true,
+      stopRequested: false,
+      safeReleaseEquipment
+    };
+    this.activeJobs.set(cellId, job);
 
-    // Mark cell & robots & fixtures as Running
+    // Mark cell as Running
     this.stateManager.updateCellStatus(cellId, 'Running');
+    const runStartedAt = new Date().toISOString();
+
+    let historyRecorded = false;
+    const recordRunHistory = (status: 'Completed' | 'Faulted' | 'Stopped', faultReason?: string) => {
+      if (historyRecorded) return;
+      historyRecorded = true;
+
+      const stepBeads = executionSteps.flatMap(step => {
+        const prog = cell.programs.find(p => p.id === step.programId);
+        return prog ? prog.subPrograms.flatMap(sp => sp.beads) : [];
+      });
+      const allProgBeads = cell.programs.flatMap(p => p.subPrograms.flatMap(s => s.beads));
+      const targetBeads = stepBeads.length > 0 ? stepBeads : allProgBeads;
+      const totalBeads = targetBeads.length;
+      const completedBeads = targetBeads.filter(b => b.status === 'Completed').length;
+      const workpieceSerials = cell.fixtures
+        .filter(f => activeFixtureIds.has(f.id))
+        .map(f => f.currentJobWorkSN)
+        .filter((s): s is string => !!s);
+      const csvFiles = this.csvWriter.getMetadataByCell(cellId);
+
+      this.stateManager.recordHistory({
+        id: `HIST-${runId}-${Date.now()}`,
+        ...(callbacks.queueId ? { queueId: callbacks.queueId } : {}),
+        cellId,
+        cellName: cell.name,
+        status,
+        startedAt: runStartedAt,
+        completedAt: new Date().toISOString(),
+        totalBeads,
+        completedBeads,
+        workpieceSerials,
+        csvFilesCount: csvFiles.length,
+        ...(faultReason ? { faultReason } : {})
+      });
+    };
+
     for (const r of cell.robots) {
-      r.status = 'Running';
+      if (activeRobotIds.size === 0 || activeRobotIds.has(r.id)) {
+        r.status = 'Running';
+      } else {
+        r.status = 'Ready';
+      }
     }
     for (const f of cell.fixtures) {
-      f.status = 'Running';
-      f.progressPct = 0;
-      f.currentBeadIndex = 0;
-      // Generate 10-digit Workpiece Serial Number
-      f.currentJobWorkSN = `W${Date.now().toString().slice(-9)}`;
+      if (activeFixtureIds.has(f.id)) {
+        f.status = 'Running';
+        f.progressPct = 0;
+        f.currentBeadIndex = 0;
+        // Generate 10-digit Workpiece Serial Number
+        f.currentJobWorkSN = `W${Date.now().toString().slice(-9)}`;
+      } else {
+        f.status = 'Ready';
+        f.progressPct = 0;
+      }
     }
 
     // Log OPREVLOG for all robots: Program start
@@ -91,44 +241,124 @@ export class WeldingSimulationEngine {
     }
 
     try {
-      // Execute each assignment (fixture + robots + program)
-      for (const assignment of cell.assignments) {
-        if (abortCtrl.signal.aborted) {
-          throw new Error('Simulation aborted by operator.');
-        }
-
-        const fixture = cell.fixtures.find(f => f.id === assignment.fixtureId);
-        const program = cell.programs.find(p => p.id === assignment.programId);
-        const assignedRobots = cell.robots.filter(r => assignment.robotIds.includes(r.id));
-
-        if (!fixture || !program) continue;
-
-        await this.executeFixtureProgram(cell, fixture, program, assignedRobots, abortCtrl.signal, callbacks);
+      // Initialize all step statuses
+      for (const step of executionSteps) {
+        step.status = 'Pending';
       }
 
-      // Check if all fixtures reached completed
-      const allCompleted = cell.fixtures.every(f => f.status === 'Completed');
-      if (allCompleted) {
-        this.stateManager.updateCellStatus(cellId, 'Completed');
+      // Execute each operation step in the configured order
+      for (let stepIdx = 0; stepIdx < executionSteps.length; stepIdx++) {
+        if (abortCtrl.signal.aborted) {
+          if (job.stopRequested || abortCtrl.signal.reason instanceof StopRequestedError || abortCtrl.signal.reason?.name === 'StopRequestedError') {
+            throw new StopRequestedError('Production stopped by operator');
+          }
+          throw abortCtrl.signal.reason || new Error('Simulation aborted.');
+        }
+
+        const step = executionSteps[stepIdx];
+        step.status = 'Running';
+
+        const fixture = cell.fixtures.find(f => f.id === step.fixtureId);
+        const program = cell.programs.find(p => p.id === step.programId);
+        const assignedRobots = cell.robots.filter(r => step.robotIds.includes(r.id));
+
+        if (!fixture || !program) {
+          step.status = 'Faulted';
+          throw new Error(`Step ${step.stepNumber || stepIdx + 1} configuration invalid: Fixture '${step.fixtureId}' or Program '${step.programId}' not found.`);
+        }
+
+        // Configure fixture context for this step
+        fixture.currentProgramId = program.id;
+        fixture.assignedRobotIds = step.robotIds;
+        fixture.status = 'Running';
+        fixture.progressPct = 0;
+
+        await this.executeFixtureProgram(cell, fixture, program, assignedRobots, abortCtrl.signal, {
+          ...callbacks,
+          onStep: (stepData) => {
+            callbacks.onStep?.({
+              ...stepData,
+              currentStepNumber: step.stepNumber || stepIdx + 1,
+              totalSteps: executionSteps.length,
+              stepName: step.name || `Step ${stepIdx + 1}`,
+              stepId: step.id
+            });
+          }
+        });
+
+        step.status = 'Completed';
+        callbacks.onStepComplete?.(step, cell);
+      }
+
+      // All steps completed successfully: mark active fixtures completed and all robots done
+      for (const f of cell.fixtures) {
+        if (activeFixtureIds.has(f.id)) {
+          f.status = 'Completed';
+          f.progressPct = 100;
+        } else {
+          f.status = 'Ready';
+        }
+      }
+
+      for (const r of cell.robots) {
+        r.status = 'Done';
+        r.arcOn = false;
+        await this.csvWriter.writeOprevlog(
+          r.controllerSerialNumber,
+          cellId,
+          'EVT_AUTO_COMPLETE',
+          'Cell production run successfully completed'
+        );
+      }
+
+      this.stateManager.updateCellStatus(cellId, 'Completed');
+      callbacks.onCellComplete?.(cell);
+
+      // Bug 8: Record production history for Completed runs
+      recordRunHistory('Completed');
+
+      return true;
+
+    } catch (err: any) {
+      const isStop =
+        err instanceof StopRequestedError ||
+        err?.name === 'StopRequestedError' ||
+        job?.stopRequested ||
+        abortCtrl.signal.reason instanceof StopRequestedError ||
+        abortCtrl.signal.reason?.name === 'StopRequestedError' ||
+        err?.message === 'Production stopped by operator' ||
+        err?.message === 'Simulation stopped by operator.' ||
+        err?.message === 'Simulation stopped during weld bead.' ||
+        err?.message === 'Simulation aborted by operator.';
+
+      if (isStop) {
+        this.stateManager.updateCellStatus(cellId, 'Stopped', 'Production stopped by operator');
+        for (const f of cell.fixtures) {
+          f.status = 'Stopped';
+        }
         for (const r of cell.robots) {
-          r.status = 'Completed';
+          r.status = 'Stopped';
           r.arcOn = false;
           await this.csvWriter.writeOprevlog(
             r.controllerSerialNumber,
             cellId,
-            'EVT_AUTO_COMPLETE',
-            'Cell production run successfully completed'
+            'EVT_AUTO_STOP',
+            'Production stopped by operator'
           );
         }
-
-        callbacks.onCellComplete?.(cell);
-        return true;
-      } else {
-        return false;
+        // Bug 8: Record production history for Stopped runs
+        recordRunHistory('Stopped');
+        throw new StopRequestedError('Production stopped by operator');
       }
-    } catch (err: any) {
+
       const errMsg = err.message || 'Unknown simulation fault';
       this.stateManager.updateCellStatus(cellId, 'Faulted', errMsg);
+      for (const f of cell.fixtures) {
+        if (f.status === 'Running') {
+          f.status = 'Faulted';
+          f.faultMessage = errMsg;
+        }
+      }
       for (const r of cell.robots) {
         r.status = 'Faulted';
         r.arcOn = false;
@@ -141,15 +371,18 @@ export class WeldingSimulationEngine {
         );
       }
       callbacks.onFault?.(err, cellId);
+
+      // Bug 8: Record production history for Faulted runs
+      recordRunHistory('Faulted', errMsg);
+
       throw err;
     } finally {
-      // Safely release equipment reservations
-      this.equipmentManager.releaseEquipmentForCell(cellId);
-      const job = this.activeJobs.get(cellId);
-      if (job) {
-        job.isRunning = false;
+      safeReleaseEquipment();
+      const currentJob = this.activeJobs.get(cellId);
+      if (currentJob && currentJob.runId === runId) {
+        currentJob.isRunning = false;
+        this.activeJobs.delete(cellId);
       }
-      this.activeJobs.delete(cellId);
     }
   }
 
@@ -169,11 +402,19 @@ export class WeldingSimulationEngine {
     }
 
     fixture.totalBeads = allBeads.length;
+    for (const b of allBeads) {
+      b.bead.status = 'Pending';
+    }
     const workSN = fixture.currentJobWorkSN || `${Math.floor(1000000000 + Math.random() * 9000000000)}`;
+
+    const robotCount = robots.length;
 
     for (let i = 0; i < allBeads.length; i++) {
       if (abortSignal.aborted) {
-        throw new Error('Simulation stopped by operator.');
+        if (abortSignal.reason instanceof StopRequestedError || abortSignal.reason?.name === 'StopRequestedError') {
+          throw new StopRequestedError('Production stopped by operator');
+        }
+        throw abortSignal.reason || new Error('Simulation stopped by operator.');
       }
 
       const { subId, bead } = allBeads[i];
@@ -181,12 +422,22 @@ export class WeldingSimulationEngine {
       fixture.currentSubProgramId = subId;
       bead.status = 'Welding';
 
-      // Turn arc on for robots
+      // Split beads between robots (bead index i goes to robot i % robotCount)
+      const activeRobot = robotCount > 0 ? robots[i % robotCount] : undefined;
+
+      // Update arcOn, telemetry and currentBead only for the robot that is welding that bead
       for (const r of robots) {
-        r.arcOn = true;
-        r.currentFixtureId = fixture.id;
-        r.currentBead = bead.beadNumber;
+        if (r === activeRobot) {
+          r.arcOn = true;
+          r.currentFixtureId = fixture.id;
+          r.currentBead = bead.beadNumber;
+        } else {
+          r.arcOn = false;
+        }
       }
+
+      // Record bead start time before the 100 ms loop begins
+      const beadStartTime = new Date();
 
       // Simulate bead progress over duration
       const durationMs = Math.max(10, (bead.durationSeconds * 1000) / this.speedMultiplier);
@@ -195,18 +446,40 @@ export class WeldingSimulationEngine {
 
       for (let s = 1; s <= steps; s++) {
         if (abortSignal.aborted) {
-          throw new Error('Simulation stopped during weld bead.');
+          if (abortSignal.reason instanceof StopRequestedError || abortSignal.reason?.name === 'StopRequestedError') {
+            throw new StopRequestedError('Production stopped by operator');
+          }
+          throw abortSignal.reason || new Error('Simulation stopped during weld bead.');
         }
 
-        await new Promise(resolve => setTimeout(resolve, stepIntervalMs));
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            abortSignal.removeEventListener('abort', onAbort);
+            resolve();
+          }, stepIntervalMs);
+          const onAbort = () => {
+            clearTimeout(timer);
+            abortSignal.removeEventListener('abort', onAbort);
+            if (abortSignal.reason instanceof StopRequestedError || abortSignal.reason?.name === 'StopRequestedError') {
+              reject(new StopRequestedError('Production stopped by operator'));
+            } else {
+              reject(abortSignal.reason || new Error('Simulation stopped.'));
+            }
+          };
+          if (abortSignal.aborted) {
+            onAbort();
+          } else {
+            abortSignal.addEventListener('abort', onAbort, { once: true });
+          }
+        });
 
         const beadProgressFraction = s / steps;
         const overallProgress = ((i + beadProgressFraction) / allBeads.length) * 100;
         fixture.progressPct = Math.round(overallProgress);
 
-        // Update robot telemetry
-        for (const r of robots) {
-          r.liveTelemetry = {
+        // Update robot telemetry only for the robot that is welding that bead
+        if (activeRobot) {
+          activeRobot.liveTelemetry = {
             current: bead.targetCurrent + (Math.random() - 0.5) * 4,
             voltage: bead.targetVoltage + (Math.random() - 0.5) * 0.8,
             wireFeed: bead.wireFeedRate + (Math.random() - 0.5) * 0.2,
@@ -219,9 +492,10 @@ export class WeldingSimulationEngine {
         callbacks.onStep?.({
           cellId: cell.id,
           fixtureId: fixture.id,
+          robotId: activeRobot?.id,
           beadNumber: bead.beadNumber,
           stepProgressPct: fixture.progressPct,
-          telemetry: robots[0]?.liveTelemetry
+          telemetry: activeRobot?.liveTelemetry
         });
       }
 
@@ -230,25 +504,26 @@ export class WeldingSimulationEngine {
       bead.actualCurrent = bead.targetCurrent + (Math.random() - 0.5) * 2;
       bead.actualVoltage = bead.targetVoltage + (Math.random() - 0.5) * 0.4;
 
-      // Arc off
-      for (const r of robots) {
-        r.arcOn = false;
+      // Arc off and generate CSV files only for the active welding robot
+      if (activeRobot) {
+        activeRobot.arcOn = false;
 
         // Generate Panasonic Waveform File (1 per bead per controller)
         const wfFile = await this.csvWriter.writeWaveform(
-          r.controllerSerialNumber,
+          activeRobot.controllerSerialNumber,
           cell.id,
-          r.model,
+          activeRobot.model,
           workSN,
           program.id,
           subId,
-          bead
+          bead,
+          beadStartTime
         );
         bead.waveformFile = wfFile;
 
         // Write WELDEVLOG row
         await this.csvWriter.writeWeldevlog(
-          r.controllerSerialNumber,
+          activeRobot.controllerSerialNumber,
           cell.id,
           workSN,
           program.id,
@@ -257,8 +532,13 @@ export class WeldingSimulationEngine {
           'OK'
         );
 
-        callbacks.onBeadComplete?.(bead, fixture, r);
+        callbacks.onBeadComplete?.(bead, fixture, activeRobot);
       }
+    }
+
+    // Ensure all assigned robots have arc off when fixture completes
+    for (const r of robots) {
+      r.arcOn = false;
     }
 
     fixture.status = 'Completed';
@@ -268,10 +548,24 @@ export class WeldingSimulationEngine {
 
   public stopCell(cellId: string): void {
     const job = this.activeJobs.get(cellId);
+    const cell = this.stateManager.getCellById(cellId);
+    if (cell) {
+      this.stateManager.updateCellStatus(cellId, 'Stopped', 'Production stopped by operator');
+      for (const f of cell.fixtures) {
+        f.status = 'Stopped';
+      }
+      for (const r of cell.robots) {
+        r.status = 'Stopped';
+        r.arcOn = false;
+      }
+    }
+
     if (job) {
-      job.abortController.abort();
+      job.stopRequested = true;
       job.isRunning = false;
-      this.stateManager.updateCellStatus(cellId, 'Stopped', 'Stopped by operator');
+      job.abortController.abort(new StopRequestedError('Production stopped by operator'));
+      job.safeReleaseEquipment();
+    } else {
       this.equipmentManager.releaseEquipmentForCell(cellId);
     }
   }
@@ -296,10 +590,48 @@ export class WeldingSimulationEngine {
     }
 
     if (job) {
-      job.abortController.abort();
       job.isRunning = false;
+      job.abortController.abort(new Error(reason));
+      job.safeReleaseEquipment();
+    } else {
+      this.equipmentManager.releaseEquipmentForCell(cellId);
+    }
+  }
+
+  public clearFault(cellId: string): void {
+    if (this.isCellSimulating(cellId)) {
+      throw new Error(`Cannot clear fault on Cell '${cellId}': Cell is currently actively simulating.`);
     }
 
-    this.equipmentManager.releaseEquipmentForCell(cellId);
+    const cell = this.stateManager.getCellById(cellId);
+    if (!cell) return;
+
+    this.stateManager.updateCellStatus(cellId, 'Ready');
+    cell.faultMessage = undefined;
+
+    for (const f of cell.fixtures) {
+      if (f.status === 'Faulted') {
+        f.status = 'Ready';
+      }
+      f.faultMessage = undefined;
+      const eq = this.equipmentManager.getEquipmentById(f.id);
+      if (eq && eq.availability === 'Faulted') {
+        this.equipmentManager.setEquipmentStatus(f.id, 'Available');
+      }
+    }
+
+    for (const r of cell.robots) {
+      if (r.status === 'Faulted') {
+        r.status = 'Ready';
+      }
+      r.faultMessage = undefined;
+      r.arcOn = false;
+      const eq = this.equipmentManager.getEquipmentById(r.id);
+      if (eq && eq.availability === 'Faulted') {
+        this.equipmentManager.setEquipmentStatus(r.id, 'Available');
+      }
+    }
+
+    this.stateManager.logEvent('info', `Fault cleared for Cell '${cellId}'. Equipment reset to Ready.`, cellId);
   }
 }

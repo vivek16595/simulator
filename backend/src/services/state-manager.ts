@@ -1,9 +1,11 @@
-import { Cell, ProductionHistoryRecord, EntityStatus, Robot, Fixture, WeldingProgram } from '../models/types.js';
+import { Cell, ProductionHistoryRecord, EntityStatus, Robot, Fixture, WeldingProgram, OperationStep } from '../models/types.js';
 
 export class ShopFloorStateManager {
   private cells: Map<string, Cell> = new Map();
   private history: ProductionHistoryRecord[] = [];
   private eventLogs: Array<{ id: string; timestamp: string; type: string; message: string; cellId?: string; level: 'info' | 'warn' | 'error' }> = [];
+  private queueValidator?: (cellId: string) => { canDelete: boolean; reason?: string };
+  private onCellDeleted?: (cellId: string) => void;
 
   constructor() {
     this.seedDefaultCell();
@@ -117,6 +119,18 @@ export class ShopFloorStateManager {
           programId: 'PRG-AUTO-CHASSIS-01'
         }
       ],
+      operationSequence: [
+        {
+          id: 'STEP-01',
+          stepNumber: 1,
+          name: 'Stage 1: Structural Joint Sequence',
+          fixtureId: 'FIX-TABLE-A',
+          robotIds: ['ROBOT-PANO-01', 'ROBOT-PANO-02'],
+          programId: 'PRG-AUTO-CHASSIS-01',
+          status: 'Pending'
+        }
+      ],
+      targetPartName: 'Automotive Sub-Frame Crossmember',
       createdAt: new Date().toISOString()
     };
 
@@ -155,26 +169,63 @@ export class ShopFloorStateManager {
       throw new Error(`Cell '${cellId}' not found.`);
     }
 
-    if (existing.status === 'Running') {
-      throw new Error(`Cannot modify configuration of actively running cell '${cellId}'.`);
+    if (existing.status === 'Running' || existing.status === 'Queued') {
+      throw new Error(`Cannot modify configuration of actively running or queued cell '${cellId}'.`);
+    }
+
+    let normalizedSequence = updates.operationSequence;
+    let syncedAssignments = updates.assignments;
+
+    if (updates.operationSequence) {
+      normalizedSequence = updates.operationSequence.map((step, idx) => ({
+        ...step,
+        stepNumber: idx + 1,
+        status: step.status || 'Pending'
+      }));
+      syncedAssignments = normalizedSequence.map(s => ({
+        fixtureId: s.fixtureId,
+        robotIds: s.robotIds,
+        programId: s.programId
+      }));
     }
 
     const updated: Cell = {
       ...existing,
       ...updates,
+      ...(normalizedSequence ? { operationSequence: normalizedSequence } : {}),
+      ...(syncedAssignments ? { assignments: syncedAssignments } : {}),
       id: cellId // immutable ID
     };
 
     const isReady = this.validateCellReadiness(updated);
     if (updated.status !== 'Draft' && !isReady) {
       updated.status = 'Draft';
-    } else if (isReady && updated.status === 'Draft' && updates.status === 'Ready') {
+    } else if (isReady && updated.status === 'Draft' && (updates.status === 'Ready' || updates.operationSequence)) {
       updated.status = 'Ready';
+    }
+
+    if (updates.status === 'Ready') {
+      for (const f of updated.fixtures) {
+        f.status = 'Ready';
+        f.progressPct = 0;
+      }
+      for (const r of updated.robots) {
+        r.status = 'Ready';
+        r.arcOn = false;
+      }
     }
 
     this.cells.set(cellId, updated);
     this.logEvent('info', `Cell '${cellId}' configuration updated.`, cellId);
     return updated;
+  }
+
+  public setQueueValidator(
+    validator: (cellId: string) => { canDelete: boolean; reason?: string },
+    onDeleted?: (cellId: string) => void
+  ) {
+    this.queueValidator = validator;
+    this.onCellDeleted = onDeleted;
   }
 
   public deleteCell(cellId: string): boolean {
@@ -187,7 +238,15 @@ export class ShopFloorStateManager {
       throw new Error(`Cannot delete cell '${cellId}' while it is currently ${cell.status}.`);
     }
 
+    if (this.queueValidator) {
+      const validation = this.queueValidator(cellId);
+      if (!validation.canDelete) {
+        throw new Error(validation.reason || `Cannot delete cell '${cellId}' because it has active items in the production queue.`);
+      }
+    }
+
     this.cells.delete(cellId);
+    this.onCellDeleted?.(cellId);
     this.logEvent('warn', `Cell '${cellId}' was deleted.`, cellId);
     return true;
   }
@@ -196,19 +255,63 @@ export class ShopFloorStateManager {
     if (!cell.robots || cell.robots.length === 0) return false;
     if (!cell.fixtures || cell.fixtures.length === 0) return false;
     if (!cell.programs || cell.programs.length === 0) return false;
-    if (!cell.assignments || cell.assignments.length === 0) return false;
-
-    // Verify all assigned fixtures and programs exist
-    for (const assign of cell.assignments) {
-      const fixtureExists = cell.fixtures.some(f => f.id === assign.fixtureId);
-      const programExists = cell.programs.some(p => p.id === assign.programId);
-      const robotsExist = assign.robotIds.every(rId => cell.robots.some(r => r.id === rId));
-      if (!fixtureExists || !programExists || !robotsExist || assign.robotIds.length === 0) {
-        return false;
+    // If an explicit operationSequence is defined, validate that every step is valid
+    if (cell.operationSequence && cell.operationSequence.length > 0) {
+      const seqValidation = this.validateCellSequence(cell);
+      if (!seqValidation.valid) return false;
+    } else {
+      if (!cell.assignments || cell.assignments.length === 0) return false;
+      // Verify all assigned fixtures and programs exist
+      for (const assign of cell.assignments) {
+        const fixtureExists = cell.fixtures.some(f => f.id === assign.fixtureId);
+        const programExists = cell.programs.some(p => p.id === assign.programId);
+        const robotsExist = assign.robotIds.every(rId => cell.robots.some(r => r.id === rId));
+        if (!fixtureExists || !programExists || !robotsExist || assign.robotIds.length === 0) {
+          return false;
+        }
       }
     }
 
     return true;
+  }
+
+  public validateCellSequence(cell: Cell): { valid: boolean; errors: string[] } {
+    const errors: string[] = [];
+    if (!cell.operationSequence || cell.operationSequence.length === 0) {
+      return { valid: false, errors: ['Operation sequence is empty.'] };
+    }
+
+    cell.operationSequence.forEach((step, idx) => {
+      const stepNum = step.stepNumber || idx + 1;
+      const fixture = cell.fixtures.find(f => f.id === step.fixtureId);
+      if (!fixture) {
+        errors.push(`Step ${stepNum}: Fixture '${step.fixtureId}' does not exist in cell.`);
+      }
+
+      const program = cell.programs.find(p => p.id === step.programId);
+      if (!program) {
+        errors.push(`Step ${stepNum}: Welding Program '${step.programId}' does not exist in cell.`);
+      } else if (!program.subPrograms || program.subPrograms.length === 0 || program.subPrograms.every(sp => sp.beads.length === 0)) {
+        errors.push(`Step ${stepNum}: Program '${program.name}' has no defined weld beads.`);
+      }
+
+      if (!step.robotIds || step.robotIds.length === 0) {
+        errors.push(`Step ${stepNum}: No robots assigned to operation.`);
+      } else {
+        for (const rId of step.robotIds) {
+          const robot = cell.robots.find(r => r.id === rId);
+          if (!robot) {
+            errors.push(`Step ${stepNum}: Robot '${rId}' does not exist in cell.`);
+          }
+        }
+      }
+    });
+
+    return { valid: errors.length === 0, errors };
+  }
+
+  public updateCellSequence(cellId: string, sequence: OperationStep[]): Cell {
+    return this.updateCell(cellId, { operationSequence: sequence });
   }
 
   public updateCellStatus(cellId: string, status: EntityStatus, faultMsg?: string): void {

@@ -1,2 +1,0 @@
-DateTime,WorkSN,ProgramNo,SubProgramNo,BeadNo,ArcTimeSec,AvgCurrentA,AvgVoltageV,WireSpeedMPerMin,GasFlowLPerMin,Status,ErrorCode
-2026-10-26T16:16:50.199Z,W031410163,PRG-B-01,SUB-B1,1,0.10,190.7,23.2,8.0,15.0,OK,0000

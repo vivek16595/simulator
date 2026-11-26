@@ -1,4 +1,4 @@
-export type EntityStatus = 'Draft' | 'Idle' | 'Ready' | 'Queued' | 'Running' | 'Completed' | 'Faulted' | 'Stopped';
+export type EntityStatus = 'Draft' | 'Idle' | 'Ready' | 'Queued' | 'Running' | 'Completed' | 'Done' | 'Faulted' | 'Stopped';
 export type QueueItemStatus = 'Waiting' | 'Ready' | 'Running' | 'Completed' | 'Faulted' | 'Blocked' | 'Stopped';
 export type QueueOverallStatus = 'Idle' | 'Running' | 'Paused' | 'Completed' | 'Faulted' | 'Stopped';
 export type CsvWriteStatus = 'Pending' | 'Writing' | 'Completed' | 'Failed';
@@ -37,6 +37,17 @@ export interface FixtureAssignment {
   fixtureId: string;
   robotIds: string[];
   programId: string;
+}
+
+export interface OperationStep {
+  id: string;
+  stepNumber: number;
+  name: string;
+  fixtureId: string;
+  robotIds: string[];
+  programId: string;
+  description?: string;
+  status?: 'Pending' | 'Running' | 'Completed' | 'Faulted';
 }
 
 export interface Robot {
@@ -84,6 +95,8 @@ export interface Cell {
   fixtures: Fixture[];
   programs: WeldingProgram[];
   assignments: FixtureAssignment[];
+  operationSequence?: OperationStep[];
+  targetPartName?: string;
   createdAt: string;
   lastRunAt?: string;
   faultMessage?: string;
@@ -170,4 +183,67 @@ export interface EventLog {
   message: string;
   cellId?: string;
   level: 'info' | 'warn' | 'error';
+}
+
+export interface RouteStep {
+  stepNumber: number;
+  cellId: string;
+  cellName?: string;
+  requiredOperation?: string;
+}
+
+export interface ProductionRoute {
+  id: string;
+  name: string;
+  description?: string;
+  partId?: string;
+  steps: RouteStep[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WorkpieceRoutingStatus =
+  | 'Pending'
+  | 'In_Cell'
+  | 'Processing'
+  | 'Ready_For_Routing'
+  | 'Transferring'
+  | 'Waiting_For_Destination'
+  | 'Completed'
+  | 'Blocked'
+  | 'Faulted';
+
+export interface WorkpieceRoutingState {
+  workpieceId: string;
+  routeId: string;
+  routeName: string;
+  currentStepIndex: number;
+  currentCellId: string;
+  currentCellName: string;
+  nextDestinationCellId?: string;
+  nextDestinationCellName?: string;
+  status: WorkpieceRoutingStatus;
+  progressPct: number;
+  lastTransferTime?: string;
+  faultReason?: string;
+  holdingState?: boolean;
+  history: RoutingTransferRecord[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RoutingTransferRecord {
+  id: string;
+  workpieceId: string;
+  routeId: string;
+  fromCellId: string;
+  fromCellName: string;
+  toCellId: string;
+  toCellName: string;
+  stepNumber: number;
+  transferTime: string;
+  result: 'Success' | 'Blocked' | 'Failed' | 'Waiting';
+  errorReason?: string;
+  csvVerified: boolean;
+  verifiedCsvFiles?: string[];
 }

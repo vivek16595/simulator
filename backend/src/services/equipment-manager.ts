@@ -111,13 +111,23 @@ export class EquipmentManager {
   }
 
   public registerEquipment(item: EquipmentRegistryItem): void {
-    if (this.registry.has(item.id)) {
-      throw new Error(`Equipment with ID '${item.id}' already exists in registry.`);
+    const existing = this.registry.get(item.id);
+    if (existing) {
+      // If equipment already exists for this cell or is available/unassigned, update it smoothly
+      if (!existing.currentCellId || existing.currentCellId === item.currentCellId || existing.availability === 'Available') {
+        this.registry.set(item.id, {
+          ...existing,
+          ...item,
+          availability: 'Available'
+        });
+        return;
+      }
+      throw new Error(`Equipment with ID '${item.id}' already exists in registry (assigned to '${existing.currentCellId}').`);
     }
 
     if (item.type === 'robot' && item.controllerSerialNumber) {
       const duplicateSerial = Array.from(this.registry.values()).find(
-        r => r.type === 'robot' && r.controllerSerialNumber === item.controllerSerialNumber
+        r => r.type === 'robot' && r.id !== item.id && r.controllerSerialNumber === item.controllerSerialNumber
       );
       if (duplicateSerial) {
         throw new Error(

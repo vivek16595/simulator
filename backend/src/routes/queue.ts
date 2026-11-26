@@ -19,6 +19,9 @@ export async function queueRoutes(
     '/api/production/queues/items',
     async (request, reply) => {
       try {
+        if (!Array.isArray((request.body as any)?.items)) {
+          return reply.status(400).send({ error: 'items (array) is required.' });
+        }
         const queue = queueEngine.setQueueItems(request.body.items);
         wsHandler.broadcast('QUEUE_UPDATED', queue);
         return queue;
@@ -30,6 +33,9 @@ export async function queueRoutes(
 
   app.post<{ Body: { cellId: string } }>('/api/production/queues/add-cell', async (request, reply) => {
     try {
+      if (!request.body?.cellId || typeof request.body.cellId !== 'string') {
+        return reply.status(400).send({ error: 'cellId (string) is required.' });
+      }
       const queue = queueEngine.addCellToQueue(request.body.cellId);
       wsHandler.broadcast('QUEUE_UPDATED', queue);
       return queue;
@@ -42,6 +48,9 @@ export async function queueRoutes(
     '/api/production/queues/reorder',
     async (request, reply) => {
       try {
+        if (!Array.isArray((request.body as any)?.orderedItemIds)) {
+          return reply.status(400).send({ error: 'orderedItemIds (array) is required.' });
+        }
         const queue = queueEngine.reorderItems(request.body.orderedItemIds);
         wsHandler.broadcast('QUEUE_UPDATED', queue);
         return queue;
@@ -93,6 +102,9 @@ export async function queueRoutes(
 
   app.post<{ Body: { cellId: string } }>('/api/production/queues/retry', async (request, reply) => {
     try {
+      if (!request.body?.cellId || typeof request.body.cellId !== 'string') {
+        return reply.status(400).send({ error: 'cellId (string) is required.' });
+      }
       const queue = await queueEngine.retryCell(request.body.cellId);
       wsHandler.broadcast('QUEUE_UPDATED', queue);
       return queue;

@@ -1,3 +1,0 @@
-DateTime,EventCode,EventDescription,OperatorId,Details
-2026-10-26T16:16:50.163Z,EVT_AUTO_START,"Automatic cell production started",AUTO_OP_01,"Cell: Secondary Cell B"
-2026-10-26T16:16:50.202Z,EVT_AUTO_COMPLETE,"Cell production run successfully completed",AUTO_OP_01,""

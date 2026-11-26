@@ -1,4 +1,16 @@
-import { Cell, EquipmentRegistryItem, ProductionQueue, CsvFileMetadata, BarcodeScanRecord, ProductionHistoryRecord, EventLog } from '../types';
+import {
+  Cell,
+  OperationStep,
+  EquipmentRegistryItem,
+  ProductionQueue,
+  CsvFileMetadata,
+  BarcodeScanRecord,
+  ProductionHistoryRecord,
+  EventLog,
+  ProductionRoute,
+  WorkpieceRoutingState,
+  RoutingTransferRecord
+} from '../types';
 
 const API_BASE = typeof window !== 'undefined' && window.location.port === '5173'
   ? `http://${window.location.hostname || '127.0.0.1'}:3001/api`
@@ -38,6 +50,32 @@ export const api = {
     if (!res.ok) {
       const err = await res.json();
       throw new Error(err.error || 'Failed to update cell');
+    }
+    return res.json();
+  },
+
+  async updateCellSequence(cellId: string, sequence: OperationStep[]): Promise<Cell> {
+    const res = await fetch(`${API_BASE}/cells/${cellId}/sequence`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sequence })
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'Failed to update operation sequence');
+    }
+    return res.json();
+  },
+
+  async validateCellSequence(cellId: string): Promise<{ valid: boolean; errors: string[] }> {
+    const res = await fetch(`${API_BASE}/cells/${cellId}/validate-sequence`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'Failed to validate operation sequence');
     }
     return res.json();
   },
@@ -215,6 +253,104 @@ export const api = {
 
   async getTraceability(workSN: string): Promise<any> {
     const res = await fetch(`${API_BASE}/traceability/${workSN}`);
+    return res.json();
+  },
+
+  // Part Routing
+  async getRoutes(): Promise<ProductionRoute[]> {
+    const res = await fetch(`${API_BASE}/routing`);
+    return res.json();
+  },
+
+  async getRoute(routeId: string): Promise<ProductionRoute> {
+    const res = await fetch(`${API_BASE}/routing/${routeId}`);
+    return res.json();
+  },
+
+  async createRoute(route: Partial<ProductionRoute>): Promise<ProductionRoute> {
+    const res = await fetch(`${API_BASE}/routing`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(route)
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'Failed to create route');
+    }
+    return res.json();
+  },
+
+  async updateRoute(routeId: string, updates: Partial<ProductionRoute>): Promise<ProductionRoute> {
+    const res = await fetch(`${API_BASE}/routing/${routeId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates)
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'Failed to update route');
+    }
+    return res.json();
+  },
+
+  async deleteRoute(routeId: string): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(`${API_BASE}/routing/${routeId}`, {
+      method: 'DELETE'
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'Failed to delete route');
+    }
+    return res.json();
+  },
+
+  async getRoutedWorkpieces(): Promise<WorkpieceRoutingState[]> {
+    const res = await fetch(`${API_BASE}/routing/workpieces`);
+    return res.json();
+  },
+
+  async getWorkpieceRouting(workpieceId: string): Promise<WorkpieceRoutingState> {
+    const res = await fetch(`${API_BASE}/routing/workpieces/${workpieceId}`);
+    return res.json();
+  },
+
+  async assignWorkpieceRoute(workpieceId: string, routeId: string): Promise<WorkpieceRoutingState> {
+    const res = await fetch(`${API_BASE}/routing/workpieces/assign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workpieceId, routeId })
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'Failed to assign workpiece to route');
+    }
+    return res.json();
+  },
+
+  async transferWorkpiece(workpieceId: string): Promise<{ success: boolean; workpiece: WorkpieceRoutingState }> {
+    const res = await fetch(`${API_BASE}/routing/workpieces/${workpieceId}/transfer`, {
+      method: 'POST'
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'Failed to transfer workpiece');
+    }
+    return res.json();
+  },
+
+  async clearWorkpieceFault(workpieceId: string): Promise<{ success: boolean; workpiece: WorkpieceRoutingState }> {
+    const res = await fetch(`${API_BASE}/routing/workpieces/${workpieceId}/clear-fault`, {
+      method: 'POST'
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'Failed to clear workpiece fault');
+    }
+    return res.json();
+  },
+
+  async getRoutingHistory(): Promise<RoutingTransferRecord[]> {
+    const res = await fetch(`${API_BASE}/routing/history`);
     return res.json();
   }
 };
