@@ -75,6 +75,7 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
   const handleStop = async () => {
     try {
       setLoading(true);
+      setErrorMsg(null);
       await api.stopQueue();
       onRefresh();
     } catch (err: any) {
@@ -150,10 +151,16 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
               queue.status === 'Running' ? 'badge-running' : 
               queue.status === 'Paused' ? 'badge-draft' : 
               queue.status === 'Faulted' ? 'badge-faulted' : 
+              queue.status === 'Stopped' ? 'badge-stopped' :
               queue.status === 'Completed' ? 'badge-completed' : 'badge-ready'
             }`}>
               {queue.status}
             </span>
+            {queue.status === 'Running' && queue.pauseRequested && (
+              <span className="text-[11px] font-medium text-amber-700">
+                Pausing after current cell finishes…
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-500">
             Executes cells sequentially: each cell starts strictly after the previous cell finishes all weld passes and writes CSV files.
@@ -168,15 +175,15 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
               disabled={loading || queue.items.length === 0}
               className="btn-primary text-xs py-2 px-4 shadow-sm"
             >
-              <Play className="w-3.5 h-3.5 fill-current" /> Start Queue
+              <Play className="w-3.5 h-3.5 fill-current" /> {queue.status === 'Stopped' ? 'Restart Queue' : 'Start Queue'}
             </button>
           ) : queue.status === 'Running' ? (
             <button
               onClick={handlePause}
-              disabled={loading}
+              disabled={loading || !!queue.pauseRequested}
               className="btn-secondary text-xs py-2 px-4"
             >
-              <Pause className="w-3.5 h-3.5" /> Pause
+              <Pause className="w-3.5 h-3.5" /> {queue.pauseRequested ? 'Pause requested' : 'Pause'}
             </button>
           ) : (
             <button
@@ -289,15 +296,21 @@ export const QueueControlPanel: React.FC<QueueControlPanelProps> = ({ queue, cel
                         item.status === 'Running' ? 'badge-running' :
                         item.status === 'Completed' ? 'badge-completed' :
                         item.status === 'Faulted' ? 'badge-faulted' :
+                        item.status === 'Stopped' ? 'badge-stopped' :
                         item.status === 'Blocked' ? 'badge-blocked' : 'badge-waiting'
                       }`}>
                         {item.status}
                       </span>
                     </div>
 
+                    {item.status === 'Stopped' && (
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        Stopped by operator
+                      </div>
+                    )}
                     {item.error && (
                       <div className="text-[11px] text-rose-600 mt-0.5">
-                        Failure reason: {item.error}
+                        {item.status === 'Faulted' ? `Failure reason: ${item.error}` : item.error}
                       </div>
                     )}
                   </div>

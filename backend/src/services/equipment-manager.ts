@@ -1,5 +1,13 @@
 import { EquipmentRegistryItem, Robot, Fixture } from '../models/types.js';
 
+const VALID_EQUIPMENT_ID_REGEX = /^[A-Za-z0-9_-]{1,40}$/;
+
+function createEquipmentError(message: string, statusCode: number): Error {
+  const err = new Error(message) as Error & { statusCode?: number };
+  err.statusCode = statusCode;
+  return err;
+}
+
 export class EquipmentManager {
   private registry: Map<string, EquipmentRegistryItem> = new Map();
   // Tracks active execution lock by equipmentId -> cellId
@@ -13,38 +21,38 @@ export class EquipmentManager {
     // Seed initial physical equipment pool for easy testing and reuse
     const defaultRobots: EquipmentRegistryItem[] = [
       {
-        id: 'ROBOT-PANO-01',
+        id: 'R1',
         type: 'robot',
-        name: 'Panasonic TM-1400 Master',
+        name: 'Robot 1',
         model: 'Panasonic TM-1400',
-        controllerSerialNumber: 'SN-CTRL-98421',
+        controllerSerialNumber: 'R1',
         currentCellId: 'CELL-01',
         availability: 'Available'
       },
       {
-        id: 'ROBOT-PANO-02',
+        id: 'R2',
         type: 'robot',
-        name: 'Panasonic TM-1400 Slave',
+        name: 'Robot 2',
         model: 'Panasonic TM-1400',
-        controllerSerialNumber: 'SN-CTRL-98422',
+        controllerSerialNumber: 'R2',
         currentCellId: 'CELL-01',
         availability: 'Available'
       },
       {
-        id: 'ROBOT-PANO-03',
+        id: 'R3',
         type: 'robot',
-        name: 'Panasonic TL-1800 Heavy',
+        name: 'Robot 3',
         model: 'Panasonic TL-1800',
-        controllerSerialNumber: 'SN-CTRL-98501',
+        controllerSerialNumber: 'R3',
         currentCellId: null,
         availability: 'Available'
       },
       {
-        id: 'ROBOT-PANO-04',
+        id: 'R4',
         type: 'robot',
-        name: 'Panasonic TL-1800 Secondary',
+        name: 'Robot 4',
         model: 'Panasonic TL-1800',
-        controllerSerialNumber: 'SN-CTRL-98502',
+        controllerSerialNumber: 'R4',
         currentCellId: null,
         availability: 'Available'
       }
@@ -52,33 +60,33 @@ export class EquipmentManager {
 
     const defaultFixtures: EquipmentRegistryItem[] = [
       {
-        id: 'FIX-TABLE-A',
+        id: 'F1',
         type: 'fixture',
-        name: 'Dual Rotary Table Station A',
+        name: 'Fixture 1',
         model: 'Panasonic Positioner RJR-500',
         currentCellId: 'CELL-01',
         availability: 'Available'
       },
       {
-        id: 'FIX-TABLE-B',
+        id: 'F2',
         type: 'fixture',
-        name: 'Dual Rotary Table Station B',
+        name: 'Fixture 2',
         model: 'Panasonic Positioner RJR-500',
         currentCellId: 'CELL-01',
         availability: 'Available'
       },
       {
-        id: 'FIX-HEAVY-01',
+        id: 'F3',
         type: 'fixture',
-        name: 'Chassis Clamping Table Alpha',
+        name: 'Fixture 3',
         model: 'Heavy Duty Indexer HD-1000',
         currentCellId: null,
         availability: 'Available'
       },
       {
-        id: 'FIX-HEAVY-02',
+        id: 'F4',
         type: 'fixture',
-        name: 'Chassis Clamping Table Beta',
+        name: 'Fixture 4',
         model: 'Heavy Duty Indexer HD-1000',
         currentCellId: null,
         availability: 'Available'
@@ -110,36 +118,45 @@ export class EquipmentManager {
     };
   }
 
-  public registerEquipment(item: EquipmentRegistryItem): void {
-    const existing = this.registry.get(item.id);
-    if (existing) {
-      // If equipment already exists for this cell or is available/unassigned, update it smoothly
-      if (!existing.currentCellId || existing.currentCellId === item.currentCellId || existing.availability === 'Available') {
-        this.registry.set(item.id, {
-          ...existing,
-          ...item,
-          availability: 'Available'
-        });
-        return;
-      }
-      throw new Error(`Equipment with ID '${item.id}' already exists in registry (assigned to '${existing.currentCellId}').`);
+  public registerEquipment(item: EquipmentRegistryItem): EquipmentRegistryItem {
+    if (!item.id || typeof item.id !== 'string' || !VALID_EQUIPMENT_ID_REGEX.test(item.id)) {
+      throw createEquipmentError(
+        `Invalid equipment ID '${item.id}'. Must be 1-40 characters using only letters, numbers, _ or -.`,
+        400
+      );
     }
 
-    if (item.type === 'robot' && item.controllerSerialNumber) {
+    if (this.registry.has(item.id)) {
+      throw createEquipmentError(`Equipment with ID '${item.id}' already exists in registry.`, 409);
+    }
+
+    const finalSerial =
+      item.type === 'robot'
+        ? (item.controllerSerialNumber && typeof item.controllerSerialNumber === 'string' && item.controllerSerialNumber.trim()
+            ? item.controllerSerialNumber.trim()
+            : item.id)
+        : item.controllerSerialNumber;
+
+    if (item.type === 'robot' && finalSerial) {
       const duplicateSerial = Array.from(this.registry.values()).find(
-        r => r.type === 'robot' && r.id !== item.id && r.controllerSerialNumber === item.controllerSerialNumber
+        r => r.type === 'robot' && r.controllerSerialNumber === finalSerial
       );
       if (duplicateSerial) {
-        throw new Error(
-          `Controller serial number '${item.controllerSerialNumber}' is already in use by '${duplicateSerial.name}' (${duplicateSerial.id}).`
+        throw createEquipmentError(
+          `Controller serial number '${finalSerial}' is already in use by '${duplicateSerial.name}' (${duplicateSerial.id}).`,
+          409
         );
       }
     }
 
-    this.registry.set(item.id, {
+    const stored: EquipmentRegistryItem = {
       ...item,
+      ...(item.type === 'robot' ? { controllerSerialNumber: finalSerial } : {}),
       availability: 'Available'
-    });
+    };
+
+    this.registry.set(item.id, stored);
+    return stored;
   }
 
   /**

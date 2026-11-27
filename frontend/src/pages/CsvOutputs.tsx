@@ -10,6 +10,12 @@ export const CsvOutputs: React.FC = () => {
   const [filterType, setFilterType] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
 
+  const formatTimestamp = (val?: string): string => {
+    if (!val) return '-';
+    const d = new Date(val.replace(' ', 'T'));
+    return Number.isNaN(d.getTime()) ? val : d.toLocaleTimeString();
+  };
+
   const filtered = csvFiles.filter((f) => {
     const matchesType = filterType === 'ALL' || f.fileType === filterType;
     const matchesSearch =
@@ -118,7 +124,7 @@ export const CsvOutputs: React.FC = () => {
                       {(file.sizeBytes / 1024).toFixed(1)} KB
                     </td>
                     <td className="py-3.5 px-4 font-mono text-slate-500">
-                      {new Date(file.createdAt.replace(' ', 'T')).toLocaleTimeString()}
+                      {formatTimestamp(file.createdAt)}
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       <button

@@ -71,18 +71,18 @@ export class ShopFloorStateManager {
 
     const defaultRobots: Robot[] = [
       {
-        id: 'ROBOT-PANO-01',
-        name: 'Panasonic TM-1400 Master',
-        controllerSerialNumber: 'SN-CTRL-98421',
+        id: 'R1',
+        name: 'Robot 1',
+        controllerSerialNumber: 'R1',
         model: 'Panasonic TM-1400',
         cellId: 'CELL-01',
         status: 'Ready',
         arcOn: false
       },
       {
-        id: 'ROBOT-PANO-02',
-        name: 'Panasonic TM-1400 Slave',
-        controllerSerialNumber: 'SN-CTRL-98422',
+        id: 'R2',
+        name: 'Robot 2',
+        controllerSerialNumber: 'R2',
         model: 'Panasonic TM-1400',
         cellId: 'CELL-01',
         status: 'Ready',
@@ -92,11 +92,11 @@ export class ShopFloorStateManager {
 
     const defaultFixtures: Fixture[] = [
       {
-        id: 'FIX-TABLE-A',
-        name: 'Dual Rotary Table Station A',
+        id: 'F1',
+        name: 'Fixture 1',
         cellId: 'CELL-01',
         status: 'Ready',
-        assignedRobotIds: ['ROBOT-PANO-01', 'ROBOT-PANO-02'],
+        assignedRobotIds: ['R1', 'R2'],
         currentProgramId: 'PRG-AUTO-CHASSIS-01',
         currentBeadIndex: 0,
         totalBeads: 3,
@@ -114,8 +114,8 @@ export class ShopFloorStateManager {
       programs: defaultPrograms,
       assignments: [
         {
-          fixtureId: 'FIX-TABLE-A',
-          robotIds: ['ROBOT-PANO-01', 'ROBOT-PANO-02'],
+          fixtureId: 'F1',
+          robotIds: ['R1', 'R2'],
           programId: 'PRG-AUTO-CHASSIS-01'
         }
       ],
@@ -124,8 +124,8 @@ export class ShopFloorStateManager {
           id: 'STEP-01',
           stepNumber: 1,
           name: 'Stage 1: Structural Joint Sequence',
-          fixtureId: 'FIX-TABLE-A',
-          robotIds: ['ROBOT-PANO-01', 'ROBOT-PANO-02'],
+          fixtureId: 'F1',
+          robotIds: ['R1', 'R2'],
           programId: 'PRG-AUTO-CHASSIS-01',
           status: 'Pending'
         }

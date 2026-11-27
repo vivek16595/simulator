@@ -11,14 +11,20 @@ interface CsvModalProps {
 export const CsvModal: React.FC<CsvModalProps> = ({ file, onClose }) => {
   const [content, setContent] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
 
   useEffect(() => {
     if (!file) return;
     setLoading(true);
+    setErrorMsg(null);
+    setContent('');
     api.getCsvFileContent(file.path)
-      .then((res) => setContent(res.content))
-      .catch((err) => setContent(`Error loading file: ${err.message}`))
+      .then((res) => setContent(res?.content ?? ''))
+      .catch((err: any) => {
+        setContent('');
+        setErrorMsg(err?.message || 'Error loading file');
+      })
       .finally(() => setLoading(false));
   }, [file]);
 
@@ -69,6 +75,8 @@ export const CsvModal: React.FC<CsvModalProps> = ({ file, onClose }) => {
         <div className="flex-1 bg-slate-900 text-slate-200 rounded-xl p-4 font-mono text-xs overflow-auto border border-slate-800">
           {loading ? (
             <div className="p-8 text-center text-slate-400">Loading CSV file content...</div>
+          ) : errorMsg ? (
+            <div className="p-4 text-rose-500 text-xs">{errorMsg}</div>
           ) : (
             <pre className="whitespace-pre overflow-x-auto leading-relaxed">
               {lines.join('\n')}
@@ -86,14 +94,16 @@ export const CsvModal: React.FC<CsvModalProps> = ({ file, onClose }) => {
           <div className="flex items-center gap-2">
             <button
               onClick={handleCopy}
-              className="btn-secondary text-xs py-1.5 px-3"
+              disabled={loading || !!errorMsg || !content}
+              className="btn-secondary text-xs py-1.5 px-3 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
               {copied ? 'Copied' : 'Copy'}
             </button>
             <button
               onClick={handleDownload}
-              className="btn-primary text-xs py-1.5 px-3.5"
+              disabled={loading || !!errorMsg || !content}
+              className="btn-primary text-xs py-1.5 px-3.5 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Download className="w-3.5 h-3.5" /> Download CSV
             </button>

@@ -154,4 +154,85 @@ export async function csvRoutes(
       return reply.status(500).send({ error: 'Failed to write CSV row' });
     }
   });
+
+  app.post<{
+    Body: {
+      controllerSN: string;
+      fileName: string;
+      content: string;
+      cellId?: string;
+      [key: string]: any;
+    }
+  }>('/api/csv-output/save-file', async (request, reply) => {
+    try {
+      const body = request.body;
+      if (!body || typeof body !== 'object') {
+        return reply.status(400).send({ error: 'Invalid body: request body is required' });
+      }
+
+      const { controllerSN, fileName, content, cellId } = body;
+
+      if (typeof controllerSN !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(controllerSN)) {
+        return reply.status(400).send({
+          error: 'Invalid controllerSN: must be 1 to 40 alphanumeric characters, underscores, or hyphens'
+        });
+      }
+
+      if (
+        typeof fileName !== 'string' ||
+        !/^(\d{8}OPREVLOG00\.csv|W\d{10}00000\d{14}\.csv)$/.test(fileName)
+      ) {
+        return reply.status(400).send({
+          error: 'Invalid fileName: must match YYYYMMDDOPREVLOG00.csv or W<10-digit>00000<14-digit>.csv'
+        });
+      }
+
+      if (cellId !== undefined && cellId !== null) {
+        if (typeof cellId !== 'string' || cellId.length > 60 || /[\x00-\x1F\x7F]/.test(cellId)) {
+          return reply.status(400).send({
+            error: 'Invalid cellId: must be a string up to 60 characters without control characters'
+          });
+        }
+      }
+
+      if (typeof content !== 'string' || content.length === 0 || content.length > 2_000_000) {
+        return reply.status(400).send({
+          error: 'Invalid content: must be a non-empty string'
+        });
+      }
+
+      const filePath = await csvWriter.saveRawCsvFile(
+        controllerSN,
+        fileName,
+        content,
+        cellId ?? 'CELL-01'
+      );
+      return { ok: true, filePath };
+    } catch (err: any) {
+      if (
+        err instanceof PathTraversalError ||
+        err?.name === 'PathTraversalError' ||
+        err?.message?.includes('path traversal') ||
+        err?.message?.includes('Path traversal')
+      ) {
+        return reply.status(400).send({ error: 'Invalid path: path traversal detected' });
+      }
+      app.log.error(err);
+      return reply.status(500).send({ error: 'Failed to save CSV file' });
+    }
+  });
+
+  app.post<{ Params: { controllerSN: string } }>(
+    '/api/work-sn/:controllerSN/next',
+    async (request, reply) => {
+      const { controllerSN } = request.params;
+      if (typeof controllerSN !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(controllerSN)) {
+        return reply.status(400).send({
+          error: 'Invalid controllerSN: must be 1 to 40 alphanumeric characters, underscores, or hyphens'
+        });
+      }
+      const workSN = csvWriter.allocateNextWorkSN(controllerSN);
+      return { ok: true, controllerSN, workSN };
+    }
+  );
 }

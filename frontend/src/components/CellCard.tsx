@@ -169,6 +169,13 @@ export const CellCard: React.FC<CellCardProps> = ({ cell, onRefresh, onSelect, i
           </div>
         )}
 
+        {/* Fault message */}
+        {cell.status === 'Faulted' && cell.faultMessage && (
+          <div className="p-2 mb-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+            {cell.faultMessage}
+          </div>
+        )}
+
         {/* Error message */}
         {errorMsg && (
           <div className="p-2 mb-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
@@ -205,18 +212,33 @@ export const CellCard: React.FC<CellCardProps> = ({ cell, onRefresh, onSelect, i
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelect?.();
-                  run(() => api.startManualWeld(cell.id));
-                }}
-                disabled={loading || cell.status === 'Draft' || cell.status === 'Faulted'}
-                className="btn-primary text-xs py-1.5 px-3.5"
-              >
-                <Play size={11} className="fill-current" /> Start Weld
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelect?.();
+                    run(() => api.startManualWeld(cell.id));
+                  }}
+                  disabled={loading || cell.status === 'Draft' || cell.status === 'Faulted'}
+                  className="btn-primary text-xs py-1.5 px-3.5"
+                >
+                  <Play size={11} className="fill-current" /> Start Weld
+                </button>
+                {cell.status === 'Faulted' && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      run(() => api.clearFault(cell.id));
+                    }}
+                    disabled={loading}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg px-2.5 py-1.5 transition-colors"
+                  >
+                    Clear Fault
+                  </button>
+                )}
+              </>
             )}
           </div>
 

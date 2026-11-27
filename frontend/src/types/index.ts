@@ -133,6 +133,7 @@ export interface ProductionQueue {
   status: QueueOverallStatus;
   items: QueueItem[];
   currentItemIndex: number;
+  pauseRequested?: boolean;
   startedAt?: string;
   completedAt?: string;
 }
@@ -144,6 +145,7 @@ export interface CsvFileMetadata {
   controllerSN: string;
   cellId: string;
   workSN?: string;
+  workSNs?: string[];
   beadNumber?: number;
   createdAt: string;
   path: string;
@@ -157,6 +159,7 @@ export interface BarcodeScanRecord {
   barcode: string;
   scannedAt: string;
   publishedSuccessfully: boolean;
+  reason?: string;
   associatedWorkSN?: string;
   productionQueueId?: string;
 }

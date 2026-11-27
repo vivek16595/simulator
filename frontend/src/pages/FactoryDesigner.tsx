@@ -52,6 +52,16 @@ import {
   GripVertical,
   GripHorizontal
 } from 'lucide-react';
+import {
+  OPREVLOG_HEADER,
+  buildOprevlogTitleLine,
+  buildOprevlogFilename,
+  buildOprevlogRow,
+  buildOprevlogCsv,
+  buildWaveformCsv,
+  computeWeldSpeedMMin,
+  OpLogEvent,
+} from '../utils/panasonicCsv';
 
 /* ── Local datetime helper (local time, YYYY-MM-DD HH:mm:ss.SSS) ── */
 function toLocalDateTime(d: Date = new Date()): string {
@@ -63,6 +73,8 @@ function toLocalDateTime(d: Date = new Date()): string {
 export interface GeneratedCsvReport {
   id: string;
   filename: string;
+  fileType?: 'WELDEVLOG' | 'OPREVLOG' | 'WAVEFORM';
+  controllerSN?: string;
   timestamp: string;
   stageId: string;
   stageName: string;
@@ -225,8 +237,57 @@ export const getDefaultBeadConfig = (robotId: string): BeadConfiguration => ({
   ]
 });
 
+export const controllerSerialForRobot = (robotId: string): string => robotId;
+
+export function allocateEquipmentIdentity(
+  category: 'robot' | 'fixture',
+  def: Pick<ComponentDef, 'id' | 'name' | 'customName' | 'isCustom'> | null | undefined,
+  placedComponents: Pick<PlacedComponent, 'id'>[],
+  libraryItems: Pick<ComponentDef, 'id' | 'name' | 'customName'>[],
+  options?: { isNewLibraryItem?: boolean }
+): { id: string; name: string; controllerSerialNumber?: string } {
+  const prefix = category === 'robot' ? 'R' : 'F';
+  const label = category === 'robot' ? 'Robot' : 'Fixture';
+
+  const extractNumber = (val?: string): number | null => {
+    if (!val) return null;
+    const idMatch = val.match(new RegExp(`^${prefix}(\\d+)$`, 'i'));
+    if (idMatch) return parseInt(idMatch[1], 10);
+    const nameMatch = val.match(new RegExp(`^${label}\\s+(\\d+)$`, 'i'));
+    if (nameMatch) return parseInt(nameMatch[1], 10);
+    return null;
+  };
+
+  const usedIds = new Set<string>();
+  for (const p of placedComponents) {
+    usedIds.add(p.id.toUpperCase());
+  }
+  for (const item of libraryItems) {
+    if (!options?.isNewLibraryItem && def && item.id === def.id) continue;
+    usedIds.add(item.id.toUpperCase());
+    const libNum = extractNumber(item.id) ?? extractNumber(item.name);
+    if (libNum !== null) {
+      usedIds.add(`${prefix}${libNum}`);
+    }
+  }
+
+  const preferredNum = def ? (extractNumber(def.id) ?? extractNumber(def.name) ?? 1) : 1;
+  let num = preferredNum;
+  while (usedIds.has(`${prefix}${num}`)) {
+    num++;
+  }
+
+  const id = `${prefix}${num}`;
+  const isDefaultNamed = !def?.customName && (!def?.name || new RegExp(`^${label}(\\s+\\d+)?$`, 'i').test(def.name));
+  const name = isDefaultNamed || num !== preferredNum ? `${label} ${num}` : (def?.customName || def?.name || `${label} ${num}`);
+
+  return category === 'robot'
+    ? { id, name, controllerSerialNumber: id }
+    : { id, name };
+}
+
 export const getDefaultRobotConfig = (robotId: string, cellId?: string | null) => ({
-  controllerSerialNumber: `SN-CTRL-${robotId.replace(/\D/g, '').padEnd(5, '0') || '98421'}`,
+  controllerSerialNumber: controllerSerialForRobot(robotId),
   weldProgram: cellId ? `PRG-${cellId}-${robotId}` : `PRG-${robotId}-001`,
   currentMin: 210,
   currentMax: 240,
@@ -334,27 +395,29 @@ export const FactoryDesigner: React.FC = () => {
       ...customRobots
     ];
     let autoNum = 1;
-    return combined.map(r =>
-      r.customName
-        ? { ...r, name: r.customName }
-        : { ...r, name: `Robot ${autoNum++}` }
-    );
+    return combined.map(r => {
+      if (r.customName) return { ...r, name: r.customName };
+      const m = r.id.match(/^R(\d+)$/i);
+      if (m) return { ...r, name: `Robot ${parseInt(m[1], 10)}` };
+      return { ...r, name: r.name || `Robot ${autoNum++}` };
+    });
   }, [customRobots]);
 
   const allFixtures = useMemo(() => {
     const customIds = new Set(customFixtures.map(f => f.id));
     // Built-in always first, then custom items in their saved order.
-    // Display customName if set; otherwise auto-number consecutively Fixture 1, Fixture 2...
+    // Display customName if set; otherwise match ID number (e.g. F5 -> Fixture 5)
     const combined = [
       ...DEFAULT_FIXTURES.filter(d => !customIds.has(d.id)),
       ...customFixtures
     ];
     let autoNum = 1;
-    return combined.map(f =>
-      f.customName
-        ? { ...f, name: f.customName }
-        : { ...f, name: `Fixture ${autoNum++}` }
-    );
+    return combined.map(f => {
+      if (f.customName) return { ...f, name: f.customName };
+      const m = f.id.match(/^F(\d+)$/i);
+      if (m) return { ...f, name: `Fixture ${parseInt(m[1], 10)}` };
+      return { ...f, name: f.name || `Fixture ${autoNum++}` };
+    });
   }, [customFixtures]);
   const allStations = DEFAULT_STATIONS;
 
@@ -374,7 +437,6 @@ export const FactoryDesigner: React.FC = () => {
   const [isRouteRunning, setIsRouteRunning] = useState<boolean>(false);
   const [activeRouteStepIndex, setActiveRouteStepIndex] = useState<number>(0);
   const [stepProgressPct, setStepProgressPct] = useState<number>(0);
-  const [simSpeed, setSimSpeed] = useState<1 | 2 | 4>(1);
   const [activePartSerial, setActivePartSerial] = useState<string>('WP-CHASSIS-101');
   const [completedPartsCount, setCompletedPartsCount] = useState<number>(0);
   const [singleRunningCellId, setSingleRunningCellId] = useState<string | null>(null);
@@ -549,7 +611,7 @@ export const FactoryDesigner: React.FC = () => {
   };
 
   // Live raw data output state
-  const PANASONIC_OEM_HEADER_0 = 'Panasonic Weld Event Log,2,Controller S/N,SN-R4' + ','.repeat(105);
+  const PANASONIC_OEM_HEADER_0 = 'Panasonic Weld Event Log,2,Controller S/N,R1' + ','.repeat(105);
   const PANASONIC_OEM_HEADER_1 = 'Year(log timing),Month(log timing),Day(log timing),Hour(log timing),Minute(log timing),Second(log timing),Work S/N,Weld line ID,Year(recent torch ON),Month(recent torch ON),Day(recent torch ON),Hour(recent torch ON),Minute(recent torch ON),Second(recent torch ON),Year(recent torch OFF),Month(recent torch OFF),Day(recent torch OFF),Hour(recent torch OFF),Minute(recent torch OFF),Second(recent torch OFF),Status,Program,Program comment,Weld start position,Weld start position comment,Log position,Log position comment,Weld error,Command current [A],Command Ip [A],Command voltage [V],Weld speed [m/min],Current output [A],Voltage output [V],Short count,Instant arc lack time [ms],Motor current [A],Wire speed [m/min],TCH start,Arc time [s],Arc monitor time [s],Wire usage A of char.1(log start) [m],Wire usage A of char.2(log start) [m],Wire usage A of char.3(log start) [m],Wire usage A of char.4(log start) [m],Wire usage A of char.5(log start) [m],Wire usage A of char.1(log end) [m],Wire usage A of char.2(log end) [m],Wire usage A of char.3(log end) [m],Wire usage A of char.4(log end) [m],Wire usage A of char.5(log end) [m],Wire usage B of char.1(log start) [m],Wire usage B of char.2(log start) [m],Wire usage B of char.3(log start) [m],Wire usage B of char.4(log start) [m],Wire usage B of char.5(log start) [m],Wire usage B of char.1(log end) [m],Wire usage B of char.2(log end) [m],Wire usage B of char.3(log end) [m],Wire usage B of char.4(log end) [m],Wire usage B of char.5(log end) [m],Arc retry count,Stick release count,None,None,None,None,None,Current deviation,Voltage deviation,Short deviation,Instant arc lack time deviation,Motor current deviation,Variable deviation,Current deviation 2,Voltage deviation 2,Short deviation 2,Instant arc lack time deviation 2,Motor current deviation 2,Variable deviation 2,Current Upper deviation,Current Lower deviation,Voltage Upper deviation,Voltage Lower deviation,Short Upper deviation,Short Lower deviation,Variable Upper deviation,Variable Lower deviation,Current Upper deviation 2,Current Lower deviation 2,Voltage Upper deviation 2,Voltage Lower deviation 2,Short Upper deviation 2,Short Lower deviation 2,Variable Upper deviation 2,Variable Lower deviation 2,User ID,Cooperative mode,Weld char. No.,AC/DC,Tip,Material,Weld method,Pulse,Start Control,Wire diameter,Extension,Version,Special weld method';
 
   const [activeLogTab, setActiveLogTab] = useState<'WELDLOG' | 'OPREVLOG' | 'EVENT LOG'>('WELDLOG');
@@ -561,10 +623,14 @@ export const FactoryDesigner: React.FC = () => {
     '2026,10,23,10,15,44,2510,3,2026,10,23,10,15,40,2026,10,23,10,15,44,0,SUB_1,Seam Weld Pass #3,P009,Torch In,P010,Torch Out,None,140,0,18.0,0.5,142,18.2,66,0,0.32,5.5,None,4.0,4.0,6323.20,0.00,0.00,0.00,0.00,6323.57,0.00,0.00,0.00,0.00,6323.20,0.00,0.00,0.00,0.00,6323.57,0.00,0.00,0.00,0.00,0,0,None,None,None,None,None,2.6,0.3,2,0,0.02,0.0,2.3,0.2,1,0,0.01,0.0,15.0,-15.0,2.0,-2.0,10,-10,0.0,0.0,15.0,-15.0,2.0,-2.0,10,-10,0.0,0.0,robot,N/A,1,DC,STD,Steel,SP-MAG2(80:20),Invalid,STD,1.0mm,15mm,0,None'
   ]);
   const [liveOprevRows, setLiveOprevRows] = useState<string[]>([
-    'Timestamp,PartNo,Cell,Program,CycleTime_s,Energy_kWh,ShieldGas_L,WireUsed_m,Status',
-    '2026-11-03 13:42:48.000, BRKT-100001, C1, PRG-TACK-001, 51.2, 1.45, 14.9, 4.3, PASS',
-    '2026-11-03 13:43:10.000, BRKT-100001, C2, PRG-MAIN-001, 56.4, 1.92, 15.1, 5.7, PASS',
-    '2026-11-03 13:43:35.000, BRKT-100001, C3, PRG-FINAL-001, 53.0, 1.68, 15.0, 5.2, PASS'
+    buildOprevlogTitleLine('R1'),
+    OPREVLOG_HEADER,
+    buildOprevlogRow('First time program start', {
+      workSN: 2510,
+      program: 'MASTER',
+      runningOnPosition: 'Begin',
+      logPosition: 'Begin',
+    }),
   ]);
   const [liveEventRows, setLiveEventRows] = useState<string[]>([
     '[13:42:10.214] [INFO] Workpiece BRKT-100001 fed from Load Station LD-01',
@@ -641,10 +707,79 @@ export const FactoryDesigner: React.FC = () => {
   const dataGenEventLogRef = useRef(dataGenEventLog);
   dataGenEventLogRef.current = dataGenEventLog;
 
-  const stepProgressPctRef = useRef(stepProgressPct);
-  stepProgressPctRef.current = stepProgressPct;
+  const stepProgressPctRef = useRef(0);
+  const lastBeadTorchOffRef = useRef<Record<string, Date>>({});
+  const runWorkSnMapRef = useRef<Record<string, Record<string, string>>>({});
+  const runWorkSnFailedRef = useRef<Record<string, boolean>>({});
+  const runWorkSnAllocatingRef = useRef<Record<string, Promise<boolean> | undefined>>({});
+  const runBeadTravelSpeedRef = useRef<Record<string, Record<number, number>>>({});
 
   const lastLoggedMilestoneRef = useRef<string>('');
+
+  const allocateWorkSnsForCellRun = async (stageId: string, partSerial: string): Promise<boolean> => {
+    const runKey = `${stageId}::${partSerial}`;
+    if (runWorkSnMapRef.current[runKey]) return true;
+    const existingPromise = runWorkSnAllocatingRef.current[runKey];
+    if (existingPromise) return existingPromise;
+
+    const promise = (async () => {
+      const targetCell = cellsRef.current.find(c => c.id === stageId);
+      if (!targetCell) return true;
+      const cellRobots = placedComponentsRef.current.filter(
+        p => p.cellId === stageId && p.category === 'robot'
+      );
+      if (cellRobots.length === 0) {
+        runWorkSnMapRef.current[runKey] = {};
+        return true;
+      }
+
+      const programBeads = buildProgramBeadList(targetCell.programs?.[0]);
+      const beadCount = programBeads.length > 0
+        ? programBeads.length
+        : Math.max(1, (cellRobots[0].beadConfig?.beads?.length || 2));
+
+      // Only robots that receive at least 1 bead under idx % cellRobots.length are working robots
+      const workingCtrlSns = new Set<string>();
+      for (let i = 0; i < Math.min(cellRobots.length, beadCount); i++) {
+        const r = cellRobots[i];
+        workingCtrlSns.add(r.controllerSerialNumber || controllerSerialForRobot(r.id));
+      }
+
+      const allocated: Record<string, string> = {};
+      for (const ctrlSN of workingCtrlSns) {
+        try {
+          const resp = await fetch(`/api/work-sn/${encodeURIComponent(ctrlSN)}/next`, {
+            method: 'POST'
+          });
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status}`);
+          }
+          const data = await resp.json();
+          if (data?.workSN === undefined || data?.workSN === null) {
+            throw new Error('Missing workSN in response');
+          }
+          allocated[ctrlSN] = String(data.workSN);
+        } catch (err: any) {
+          runWorkSnFailedRef.current[runKey] = true;
+          const msg = `Error: Backend unreachable for Work S/N (${ctrlSN}: ${err?.message || 'network error'}). CSV files were not written.`;
+          showToast(msg);
+          setLiveEventRows(old => [...old.slice(-25), `[${new Date().toLocaleTimeString()}] [ERROR] ${msg}`]);
+          return false;
+        }
+      }
+
+      runWorkSnFailedRef.current[runKey] = false;
+      runWorkSnMapRef.current[runKey] = allocated;
+      return true;
+    })();
+
+    runWorkSnAllocatingRef.current[runKey] = promise;
+    try {
+      return await promise;
+    } finally {
+      delete runWorkSnAllocatingRef.current[runKey];
+    }
+  };
 
   // Scroll ref for the Live Raw Data log content area (auto-scroll to latest row)
   const logScrollRef = useRef<HTMLDivElement>(null);
@@ -819,21 +954,21 @@ export const FactoryDesigner: React.FC = () => {
       : propBeads && propBeads.length > 0
         ? propBeads
         : [
-            { id: 'b-1', beadNumber: 1, name: 'Bead 1' },
-            { id: 'b-2', beadNumber: 2, name: 'Bead 2' },
-            { id: 'b-3', beadNumber: 3, name: 'Bead 3' }
-          ];
+          { id: 'b-1', beadNumber: 1, name: 'Bead 1' },
+          { id: 'b-2', beadNumber: 2, name: 'Bead 2' },
+          { id: 'b-3', beadNumber: 3, name: 'Bead 3' }
+        ];
 
     const csvEntries: ProgramBeadEntry[] = hasProgramBeads
       ? programBeads
       : fallbackBeads.map((bead, idx) => ({
-          globalIdx: idx,
-          beadNoInSub: bead.beadNumber || (idx + 1),
-          subProgName: robot1SubProgram,
-          secondsPerBead: 4.0,
-          isFirstOfSub: (bead.beadNumber || (idx + 1)) === 1,
-          cumulativeSec: (idx + 1) * 4.0,
-        }));
+        globalIdx: idx,
+        beadNoInSub: bead.beadNumber || (idx + 1),
+        subProgName: robot1SubProgram,
+        secondsPerBead: 4.0,
+        isFirstOfSub: (bead.beadNumber || (idx + 1)) === 1,
+        cumulativeSec: (idx + 1) * 4.0,
+      }));
 
     const telemetryRows = csvEntries.map((entry, idx) => {
       const execRobot = robots[idx % Math.max(1, robots.length)] || primaryRobot;
@@ -867,19 +1002,25 @@ export const FactoryDesigner: React.FC = () => {
     });
 
     // Build authentic Panasonic OEM 109-column WELDEVLOG CSV string
-    const controllerSN = primaryRobot.id || `SN-${stageId}`;
+    const controllerSN = primaryRobot.controllerSerialNumber || controllerSerialForRobot(primaryRobot.id || stageId);
     const headerRow1 = `Panasonic Weld Event Log,2,Controller S/N,${controllerSN}` + ','.repeat(105) + '\r\n';
     const headerRow2 = PANASONIC_OEM_HEADER_1 + '\r\n';
 
-    const numericWorkSN = partSerial.replace(/\D/g, '') || '2510';
+    const runKey = `${stageId}::${partSerial}`;
+    const numericWorkSN = runWorkSnMapRef.current[runKey]?.[controllerSN] || '';
     let wireOdo = wireOdometerRef.current || 6322.46;
+
+    const totalCycleMs = csvEntries.reduce((acc, e) => acc + Math.round(e.secondsPerBead * 1000), 0);
+    let cursorMs = now.getTime() - totalCycleMs;
 
     const oemDataRows = csvEntries.map((entry, idx) => {
       const execRobot = robots[idx % Math.max(1, robots.length)] || primaryRobot;
       const beadNo = entry.beadNoInSub;
       const arcSec = entry.secondsPerBead;
-      const beadTorchOn = new Date(now.getTime() - (csvEntries.length - idx) * Math.round(arcSec * 1500));
-      const beadTorchOff = new Date(beadTorchOn.getTime() + Math.round(arcSec * 1000));
+      const beadDurationMs = Math.round(arcSec * 1000);
+      const beadTorchOn = new Date(cursorMs);
+      const beadTorchOff = new Date(cursorMs + beadDurationMs);
+      cursorMs += beadDurationMs;
       const beadLogTime = beadTorchOff;
       const pStart = `P${String(beadNo * 2 + 3).padStart(3, '0')}`;
       const pEnd = `P${String(beadNo * 2 + 4).padStart(3, '0')}`;
@@ -892,8 +1033,14 @@ export const FactoryDesigner: React.FC = () => {
       const wMax = entry.subWireMax ?? execRobot.wireFeedMax ?? 8.5;
       const spMin = entry.subSpeedMin ?? execRobot.travelSpeedMin ?? 415;
       const spMax = entry.subSpeedMax ?? execRobot.travelSpeedMax ?? 425;
-      void spMin;
-      void spMax;
+      if (!runBeadTravelSpeedRef.current[runKey]) {
+        runBeadTravelSpeedRef.current[runKey] = {};
+      }
+      const beadTravelSpeed =
+        runBeadTravelSpeedRef.current[runKey][entry.globalIdx] ??
+        Math.round((spMin + spMax) / 2);
+      runBeadTravelSpeedRef.current[runKey][entry.globalIdx] = beadTravelSpeed;
+      const beadWeldSpeedMMin = computeWeldSpeedMMin(beadTravelSpeed);
 
       const beadWireSpeed = hasProgramBeads
         ? Number((wMin + Math.random() * (wMax - wMin)).toFixed(1))
@@ -925,7 +1072,7 @@ export const FactoryDesigner: React.FC = () => {
         `Seam Weld Pass #${beadNo}`,
         pStart, 'Torch In', pEnd, 'Torch Out',
         'None',
-        beadCurrent, 0, beadVolt, 0.5,
+        beadCurrent, 0, beadVolt, beadWeldSpeedMMin,
         beadCurrent, beadVolt, 64 + (idx % 3), 0, 0.32, beadWireSpeed,
         touchMarker, arcSec.toFixed(1), arcSec.toFixed(1),
         curWire, 0.00, 0.00, 0.00, 0.00,
@@ -947,6 +1094,8 @@ export const FactoryDesigner: React.FC = () => {
     return {
       id: `RUN-${Date.now()}-${stageId}`,
       filename,
+      fileType: 'WELDEVLOG',
+      controllerSN,
       timestamp,
       stageId,
       stageName,
@@ -967,22 +1116,203 @@ export const FactoryDesigner: React.FC = () => {
     };
   };
 
+  const generateStageOprevAndWaveforms = (
+    stageId: string,
+    partSerial: string,
+    weldevReport: GeneratedCsvReport
+  ): GeneratedCsvReport[] => {
+    const targetCell = cellsRef.current.find(c => c.id === stageId);
+    const robots = targetCell
+      ? placedComponentsRef.current.filter(p => p.cellId === targetCell.id && p.category === 'robot')
+      : [];
+    if (robots.length === 0) return [];
+
+    const cellProgram = targetCell?.programs?.[0];
+    const programBeads = buildProgramBeadList(cellProgram);
+    const csvEntries: ProgramBeadEntry[] = programBeads.length > 0
+      ? programBeads
+      : [
+        { globalIdx: 0, beadNoInSub: 1, subProgName: robots[0].subProgramName || 'SUB_1', secondsPerBead: 4.0, isFirstOfSub: true, cumulativeSec: 4.0 },
+        { globalIdx: 1, beadNoInSub: 2, subProgName: robots[0].subProgramName || 'SUB_1', secondsPerBead: 4.0, isFirstOfSub: false, cumulativeSec: 8.0 },
+      ];
+
+    const now = new Date();
+    const totalCycleMs = csvEntries.reduce((acc, e) => acc + Math.round(e.secondsPerBead * 1000), 0);
+    const runStart = new Date(now.getTime() - totalCycleMs);
+    let cursorMs = runStart.getTime();
+
+    // Group beads per working robot (same i % robots.length split as backend)
+    const perRobotBeads = new Map<string, Array<{ entry: ProgramBeadEntry; start: Date; end: Date }>>();
+    csvEntries.forEach((entry, idx) => {
+      const execRobot = robots[idx % robots.length] || robots[0];
+      const durMs = Math.round(entry.secondsPerBead * 1000);
+      const bStart = new Date(cursorMs);
+      const bEnd = new Date(cursorMs + durMs);
+      cursorMs += durMs;
+      const list = perRobotBeads.get(execRobot.id) || [];
+      list.push({ entry, start: bStart, end: bEnd });
+      perRobotBeads.set(execRobot.id, list);
+    });
+
+    const extraReports: GeneratedCsvReport[] = [];
+
+    for (const robot of robots) {
+      const assigned = perRobotBeads.get(robot.id);
+      if (!assigned || assigned.length === 0) continue; // Working-robot filter
+
+      const ctrlSN = robot.controllerSerialNumber || controllerSerialForRobot(robot.id);
+      const workSN = runWorkSnMapRef.current[`${stageId}::${partSerial}`]?.[ctrlSN];
+      if (!workSN) continue; // Do not write files without a backend-allocated Work S/N
+
+      // Build 98-column OPREVLOG events matching backend simulation-engine.ts
+      const opEvents: Array<{ eventCode: OpLogEvent; opts: Parameters<typeof buildOprevlogRow>[1] }> = [];
+      opEvents.push({
+        eventCode: 'First time program start',
+        opts: { workSN, program: 'MASTER', runningOnPosition: 'Begin', logPosition: 'Begin', timestamp: runStart }
+      });
+
+      let activeSub = '';
+      let callIdx = 0;
+      let totalArcSec = 0;
+      assigned.forEach(({ entry, start, end }) => {
+        totalArcSec += entry.secondsPerBead;
+        if (entry.subProgName !== activeSub) {
+          if (activeSub) {
+            opEvents.push({
+              eventCode: 'Called program normal termination',
+              opts: { workSN, program: activeSub, runningOnPosition: `CALL${callIdx}-Begin`, logPosition: `CALL${callIdx}-End`, timestamp: start }
+            });
+          }
+          callIdx++;
+          activeSub = entry.subProgName;
+          opEvents.push({
+            eventCode: 'Called program start',
+            opts: { workSN, program: activeSub, runningOnPosition: `CALL${callIdx}-Begin`, logPosition: `CALL${callIdx}-Begin`, timestamp: start }
+          });
+        }
+
+        // Build 8-line / 13-column Waveform CSV for this bead
+        const cMin = entry.subCurMin ?? robot.currentMin ?? 210;
+        const cMax = entry.subCurMax ?? robot.currentMax ?? 240;
+        const vMin = entry.subVoltMin ?? robot.voltageMin ?? 23.5;
+        const vMax = entry.subVoltMax ?? robot.voltageMax ?? 26.0;
+        const wMin = entry.subWireMin ?? robot.wireFeedMin ?? 7.0;
+        const wMax = entry.subWireMax ?? robot.wireFeedMax ?? 8.5;
+        const spMin = entry.subSpeedMin ?? robot.travelSpeedMin ?? 415;
+        const spMax = entry.subSpeedMax ?? robot.travelSpeedMax ?? 425;
+        const beadTravelSpeed =
+          runBeadTravelSpeedRef.current[`${stageId}::${partSerial}`]?.[entry.globalIdx] ??
+          Math.round((spMin + spMax) / 2);
+        const wf = buildWaveformCsv(
+          ctrlSN,
+          workSN,
+          {
+            beadNumber: entry.beadNoInSub,
+            subProgramName: entry.subProgName,
+            programName: robot.weldProgram || cellProgram?.id || 'PROG_1',
+            targetCurrent: Math.round((cMin + cMax) / 2),
+            targetVoltage: Number(((vMin + vMax) / 2).toFixed(1)),
+            wireFeedRate: Number(((wMin + wMax) / 2).toFixed(1)),
+            travelSpeed: beadTravelSpeed,
+            durationSeconds: entry.secondsPerBead,
+          },
+          start,
+          end
+        );
+
+        extraReports.push({
+          ...weldevReport,
+          id: `WF-${Date.now()}-${ctrlSN}-${entry.globalIdx}`,
+          filename: wf.fileName,
+          fileType: 'WAVEFORM',
+          controllerSN: ctrlSN,
+          partSerial,
+          csvContent: wf.content,
+        });
+      });
+
+      if (activeSub) {
+        opEvents.push({
+          eventCode: 'Called program normal termination',
+          opts: { workSN, program: activeSub, runningOnPosition: `CALL${callIdx}-Begin`, logPosition: `CALL${callIdx}-End`, timestamp: now }
+        });
+      }
+
+      opEvents.push({
+        eventCode: 'Program normal termination',
+        opts: {
+          workSN,
+          program: 'MASTER',
+          runningOnPosition: 'Begin',
+          logPosition: 'End',
+          runningTime: Number((totalCycleMs / 1000).toFixed(1)),
+          arcOnTime: Number(totalArcSec.toFixed(1)),
+          powerOnTime: Number((totalCycleMs / 1000).toFixed(1)),
+          timestamp: now,
+        }
+      });
+
+      const oprevContent = buildOprevlogCsv(ctrlSN, opEvents);
+      extraReports.push({
+        ...weldevReport,
+        id: `OP-${Date.now()}-${ctrlSN}`,
+        filename: buildOprevlogFilename(now),
+        fileType: 'OPREVLOG',
+        controllerSN: ctrlSN,
+        partSerial,
+        csvContent: oprevContent,
+      });
+    }
+
+    return extraReports;
+  };
+
   const generateAndRegisterCsv = (stageId: string, partSerial: string) => {
     // Only generate welding CSV reports for actual robotic welding cells (not LD-01 or UL-01 transfer stations)
     const isWeldingCell = cellsRef.current.some(c => c.id === stageId);
     if (!isWeldingCell) return;
 
+    const runKey = `${stageId}::${partSerial}`;
+    if (runWorkSnFailedRef.current[runKey]) return;
+
     const report = generateStageCsv(stageId, partSerial);
+    const extraReports = generateStageOprevAndWaveforms(stageId, partSerial, report);
+    if (extraReports.length === 0) return;
+    const allReports = [report, ...extraReports];
+
+    // Save OPREVLOG and Waveform files to backend/data/csv-output/<controllerSN>/
+    extraReports.forEach(r => {
+      if (!r.controllerSN) return;
+      fetch('/api/csv-output/save-file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          controllerSN: r.controllerSN,
+          fileName: r.filename,
+          content: r.csvContent,
+          cellId: stageId,
+        }),
+      }).catch(err => {
+        showToast(`Failed to save ${r.filename}: ${err?.message || 'backend unreachable'}`);
+      });
+    });
+
     setLatestGeneratedCsv(report);
-    setCsvHistory(prev => [report, ...prev.slice(0, 19)]);
+    setCsvHistory(prev => [...allReports, ...prev].slice(0, 50));
+    (window as any).__factoryDesignerCsvReports = allReports;
     setIsCsvWidgetDismissed(false);
 
     if (autoDownloadCsvRef.current) {
-      triggerDownloadCsv(report.filename, report.csvContent);
-      showToast(`Cell ${report.stageName} run completed! CSV downloaded.`);
+      allReports.forEach(r => triggerDownloadCsv(r.filename, r.csvContent));
+      showToast(`Cell ${report.stageName} run completed! CSVs downloaded.`);
     } else {
       showToast(`Cell ${report.stageName} run completed! CSV ready in Live Raw Data panel.`);
     }
+
+    // Clear per-run caches so the next completed part always allocates a fresh Work S/N
+    delete runWorkSnMapRef.current[runKey];
+    delete runWorkSnFailedRef.current[runKey];
+    delete runBeadTravelSpeedRef.current[runKey];
   };
 
   // Fault management helper: Trips or clears an interlock fault on a cell
@@ -1009,6 +1339,25 @@ export const FactoryDesigner: React.FC = () => {
           ...old.slice(-25),
           `[${new Date().toLocaleTimeString()}] [ALARM TRIPPED] ${cellName} faulted: ${reason}`
         ]);
+        const cellRobots = placedComponentsRef.current.filter(p => p.cellId === cellId && p.category === 'robot');
+        if (cellRobots.length > 0 && dataGenOprevLogRef.current) {
+          const primaryRobot = cellRobots[0];
+          const ctrlSN = primaryRobot.controllerSerialNumber || controllerSerialForRobot(primaryRobot.id);
+          const faultWorkSN = runWorkSnMapRef.current[`${cellId}::${activePartSerialRef.current}`]?.[ctrlSN];
+          if (faultWorkSN) {
+            const faultRow = buildOprevlogRow('Program forced termination', {
+              workSN: faultWorkSN,
+              program: 'MASTER',
+              error: reason,
+              runningOnPosition: 'Begin',
+              logPosition: 'End',
+            });
+            setLiveOprevRows(old => {
+              const title = old[0]?.startsWith('Panasonic Operation Event Log') ? old[0] : buildOprevlogTitleLine(ctrlSN);
+              return [title, OPREVLOG_HEADER, ...old.slice(2).slice(-30), faultRow];
+            });
+          }
+        }
         // If this cell or route is actively running, halt execution immediately!
         setIsRouteRunning(false);
         return { ...prev, [cellId]: reason };
@@ -1037,7 +1386,7 @@ export const FactoryDesigner: React.FC = () => {
   };
 
   // Start full route execution
-  const handleStartRoute = () => {
+  const handleStartRoute = async () => {
     // 1. Check if starting stage or active stage has a fault
     const startingStageId = routingSequence[activeRouteStepIndex] || cells[0]?.id;
     if (startingStageId && cellFaults[startingStageId]) {
@@ -1065,6 +1414,21 @@ export const FactoryDesigner: React.FC = () => {
     lastLoggedMilestoneRef.current = '';
     loggedBeadIndicesRef.current.clear();
     const partSerial = `${partPrefix}-${startNo}`;
+    const effectivePartSerial = (activeRouteStepIndex >= routingSequence.length - 1 && stepProgressPct >= 100) || stepProgressPct >= 100
+      ? partSerial
+      : activePartSerial;
+    const firstStage = (activeRouteStepIndex >= routingSequence.length - 1 && stepProgressPct >= 100)
+      ? routingSequence[0]
+      : (routingSequence[activeRouteStepIndex] || cells[0]?.id);
+
+    if (firstStage && cells.some(c => c.id === firstStage)) {
+      const firstKey = `${firstStage}::${effectivePartSerial}`;
+      delete runWorkSnMapRef.current[firstKey];
+      delete runWorkSnFailedRef.current[firstKey];
+      const ok = await allocateWorkSnsForCellRun(firstStage, effectivePartSerial);
+      if (!ok) return;
+    }
+
     if (activeRouteStepIndex >= routingSequence.length - 1 && stepProgressPct >= 100) {
       setActiveRouteStepIndex(0);
       stepProgressPctRef.current = 0;
@@ -1083,7 +1447,7 @@ export const FactoryDesigner: React.FC = () => {
   };
 
   // Start single cell execution
-  const handleRunSingleCell = (cellId: string) => {
+  const handleRunSingleCell = async (cellId: string) => {
     if (cellFaults[cellId]) {
       showToast(`Cannot run ${cellId}: Unresolved fault (${cellFaults[cellId]}). Clear it first.`);
       return;
@@ -1104,11 +1468,19 @@ export const FactoryDesigner: React.FC = () => {
       return;
     }
 
+    const partSerial = activePartSerialRef.current;
+    const runKey = `${cellId}::${partSerial}`;
+    delete runWorkSnMapRef.current[runKey];
+    delete runWorkSnFailedRef.current[runKey];
+    const ok = await allocateWorkSnsForCellRun(cellId, partSerial);
+    if (!ok) return;
+
     setSingleRunningCellId(cellId);
     setCompletedCellIds(prev => prev.filter(id => id !== cellId));
     setIsCycleFinished(false);
     lastLoggedMilestoneRef.current = '';
     loggedBeadIndicesRef.current.clear();
+    lastBeadTorchOffRef.current = {};
     stepProgressPctRef.current = 0;
     setStepProgressPct(0);
     setIsRouteRunning(true);
@@ -1120,8 +1492,13 @@ export const FactoryDesigner: React.FC = () => {
   useEffect(() => {
     if (!isRouteRunning) return;
 
-    const intervalMs = 60 / simSpeed;
+    const intervalMs = 60;
+    let lastTickTime = performance.now();
     const timer = setInterval(() => {
+      const nowPerf = performance.now();
+      const elapsedMs = Math.min(500, Math.max(0, nowPerf - lastTickTime));
+      lastTickTime = nowPerf;
+
       // 1. Immediate Safety Check: Is the currently executing stage faulted?
       const currentStageId = singleRunningCellIdRef.current || routingSequenceRef.current[activeRouteStepIndexRef.current];
       if (currentStageId && cellFaultsRef.current[currentStageId]) {
@@ -1239,9 +1616,9 @@ export const FactoryDesigner: React.FC = () => {
             const fallbackBeads: BeadItem[] = (robotBeadConfig.beads && robotBeadConfig.beads.length > 0)
               ? robotBeadConfig.beads
               : [
-                  { id: 'b-1', beadNumber: 1, name: 'Bead 1' },
-                  { id: 'b-2', beadNumber: 2, name: 'Bead 2' }
-                ];
+                { id: 'b-1', beadNumber: 1, name: 'Bead 1' },
+                { id: 'b-2', beadNumber: 2, name: 'Bead 2' }
+              ];
             const defaultSpb = 4.0;
             let cumSec = 0;
             flatBeads = fallbackBeads.map((bead, i) => {
@@ -1284,83 +1661,98 @@ export const FactoryDesigner: React.FC = () => {
                 // Weld parameter ranges: sub-program overrides robot, robot overrides defaults
                 const curMin = entry.subCurMin ?? executingRobot.currentMin ?? 210;
                 const curMax = entry.subCurMax ?? executingRobot.currentMax ?? 240;
-                const vMin   = entry.subVoltMin ?? executingRobot.voltageMin ?? 23.5;
-                const vMax   = entry.subVoltMax ?? executingRobot.voltageMax ?? 26.0;
-                const wfMin  = entry.subWireMin ?? executingRobot.wireFeedMin ?? 7.0;
-                const wfMax  = entry.subWireMax ?? executingRobot.wireFeedMax ?? 8.5;
-                const spMin  = entry.subSpeedMin ?? executingRobot.travelSpeedMin ?? 415;
-                const spMax  = entry.subSpeedMax ?? executingRobot.travelSpeedMax ?? 425;
+                const vMin = entry.subVoltMin ?? executingRobot.voltageMin ?? 23.5;
+                const vMax = entry.subVoltMax ?? executingRobot.voltageMax ?? 26.0;
+                const wfMin = entry.subWireMin ?? executingRobot.wireFeedMin ?? 7.0;
+                const wfMax = entry.subWireMax ?? executingRobot.wireFeedMax ?? 8.5;
+                const spMin = entry.subSpeedMin ?? executingRobot.travelSpeedMin ?? 415;
+                const spMax = entry.subSpeedMax ?? executingRobot.travelSpeedMax ?? 425;
 
                 const currentA = Math.floor(curMin + Math.random() * (curMax - curMin + 1));
                 const voltageV = (vMin + Math.random() * (vMax - vMin)).toFixed(1);
                 const wireFeed = (wfMin + Math.random() * (wfMax - wfMin)).toFixed(1);
-                void Math.floor(spMin + Math.random() * (spMax - spMin + 1));
+                const beadTravelSpeed = Math.floor(spMin + Math.random() * (spMax - spMin + 1));
+                const runKey = `${currentStageId}::${partSerial}`;
+                if (!runBeadTravelSpeedRef.current[runKey]) {
+                  runBeadTravelSpeedRef.current[runKey] = {};
+                }
+                runBeadTravelSpeedRef.current[runKey][bIdx] = beadTravelSpeed;
+                const weldSpeedMMin = computeWeldSpeedMMin(beadTravelSpeed);
                 const arcDurationSec = hasProgramBeads
                   ? entry.secondsPerBead
                   : Number(((executingRobot.arcTimeMin ?? 12.0) + Math.random() * ((executingRobot.arcTimeMax ?? 13.0) - (executingRobot.arcTimeMin ?? 12.0))).toFixed(2)) || 4.0;
 
                 if (dataGenWeldLogRef.current) {
                   const now = new Date();
-                  const torchOnDate = new Date(now.getTime() - Math.round(arcDurationSec * 1000));
-                  const numericWorkSN = partSerial.replace(/\D/g, '') || '2510';
-                  const beadNum = entry.beadNoInSub;
-                  const pStart = `P${String(beadNum * 2 + 3).padStart(3, '0')}`;
-                  const pEnd   = `P${String(beadNum * 2 + 4).padStart(3, '0')}`;
-                  const curWire   = Number(wireOdometerRef.current.toFixed(2));
-                  const wireDelta = Number(((arcDurationSec * parseFloat(wireFeed)) / 60).toFixed(2));
-                  const endWire   = Number((curWire + wireDelta).toFixed(2));
-                  wireOdometerRef.current = endWire;
-                  const curDev  = Number((Math.abs(currentA - curMin) * 0.1 + 1.4).toFixed(1));
-                  const voltDev = Number((Math.abs(parseFloat(voltageV) - vMin) * 0.1 + 0.2).toFixed(1));
-                  // "Touch start" on the first bead of EACH sub-program
-                  const touchMarker = entry.isFirstOfSub ? 'Touch start' : 'None';
+                  const subKey = `${currentStageId}-${entry.subProgName}-${partSerial}`;
+                  const prevOff = !entry.isFirstOfSub ? lastBeadTorchOffRef.current[subKey] : undefined;
+                  const torchOnDate = prevOff ?? new Date(now.getTime() - Math.round(arcDurationSec * 1000));
+                  const torchOffDate = prevOff
+                    ? new Date(torchOnDate.getTime() + Math.round(arcDurationSec * 1000))
+                    : now;
+                  lastBeadTorchOffRef.current[subKey] = torchOffDate;
+                  const ctrlSN = executingRobot.controllerSerialNumber || controllerSerialForRobot(executingRobot.id);
+                  const runKey = `${currentStageId}::${partSerial}`;
+                  const numericWorkSN = runWorkSnMapRef.current[runKey]?.[ctrlSN];
+                  if (numericWorkSN && !runWorkSnFailedRef.current[runKey]) {
+                    const beadNum = entry.beadNoInSub;
+                    const pStart = `P${String(beadNum * 2 + 3).padStart(3, '0')}`;
+                    const pEnd = `P${String(beadNum * 2 + 4).padStart(3, '0')}`;
+                    const curWire = Number(wireOdometerRef.current.toFixed(2));
+                    const wireDelta = Number(((arcDurationSec * parseFloat(wireFeed)) / 60).toFixed(2));
+                    const endWire = Number((curWire + wireDelta).toFixed(2));
+                    wireOdometerRef.current = endWire;
+                    const curDev = Number((Math.abs(currentA - curMin) * 0.1 + 1.4).toFixed(1));
+                    const voltDev = Number((Math.abs(parseFloat(voltageV) - vMin) * 0.1 + 0.2).toFixed(1));
+                    // "Touch start" on the first bead of EACH sub-program
+                    const touchMarker = entry.isFirstOfSub ? 'Touch start' : 'None';
 
-                  const oemRow = [
-                    now.getFullYear(), now.getMonth() + 1, now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds(),
-                    numericWorkSN,
-                    beadNum,
-                    torchOnDate.getFullYear(), torchOnDate.getMonth() + 1, torchOnDate.getDate(), torchOnDate.getHours(), torchOnDate.getMinutes(), torchOnDate.getSeconds(),
-                    now.getFullYear(), now.getMonth() + 1, now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds(),
-                    0,
-                    entry.subProgName,
-                    `Bead #${beadNum} (${entry.subProgName} pass ${beadNum})`,
-                    pStart, 'Torch In', pEnd, 'Torch Out',
-                    'None',
-                    currentA, 0, voltageV, 0.5,
-                    currentA, voltageV, Math.floor(62 + Math.random() * 6), 0, 0.32, wireFeed,
-                    touchMarker, arcDurationSec.toFixed(1), arcDurationSec.toFixed(1),
-                    curWire, 0.00, 0.00, 0.00, 0.00,
-                    endWire, 0.00, 0.00, 0.00, 0.00,
-                    curWire, 0.00, 0.00, 0.00, 0.00,
-                    endWire, 0.00, 0.00, 0.00, 0.00,
-                    0, 0,
-                    'None', 'None', 'None', 'None', 'None',
-                    curDev, voltDev, 2, 0, 0.02, 0.0,
-                    Number((curDev * 0.9).toFixed(1)), Number((voltDev * 0.9).toFixed(1)), 1, 0, 0.01, 0.0,
-                    15.0, -15.0, 2.0, -2.0, 10, -10, 0.0, 0.0,
-                    15.0, -15.0, 2.0, -2.0, 10, -10, 0.0, 0.0,
-                    'robot', 'N/A', 1, 'DC', 'STD', 'Steel', 'SP-MAG2(80:20)', 'Invalid', 'STD', '1.0mm', '15mm', 0, 'None'
-                  ].join(',');
+                    const oemRow = [
+                      torchOffDate.getFullYear(), torchOffDate.getMonth() + 1, torchOffDate.getDate(), torchOffDate.getHours(), torchOffDate.getMinutes(), torchOffDate.getSeconds(),
+                      numericWorkSN,
+                      beadNum,
+                      torchOnDate.getFullYear(), torchOnDate.getMonth() + 1, torchOnDate.getDate(), torchOnDate.getHours(), torchOnDate.getMinutes(), torchOnDate.getSeconds(),
+                      torchOffDate.getFullYear(), torchOffDate.getMonth() + 1, torchOffDate.getDate(), torchOffDate.getHours(), torchOffDate.getMinutes(), torchOffDate.getSeconds(),
+                      0,
+                      entry.subProgName,
+                      `Bead #${beadNum} (${entry.subProgName} pass ${beadNum})`,
+                      pStart, 'Torch In', pEnd, 'Torch Out',
+                      'None',
+                      currentA, 0, voltageV, weldSpeedMMin,
+                      currentA, voltageV, Math.floor(62 + Math.random() * 6), 0, 0.32, wireFeed,
+                      touchMarker, arcDurationSec.toFixed(1), arcDurationSec.toFixed(1),
+                      curWire, 0.00, 0.00, 0.00, 0.00,
+                      endWire, 0.00, 0.00, 0.00, 0.00,
+                      curWire, 0.00, 0.00, 0.00, 0.00,
+                      endWire, 0.00, 0.00, 0.00, 0.00,
+                      0, 0,
+                      'None', 'None', 'None', 'None', 'None',
+                      curDev, voltDev, 2, 0, 0.02, 0.0,
+                      Number((curDev * 0.9).toFixed(1)), Number((voltDev * 0.9).toFixed(1)), 1, 0, 0.01, 0.0,
+                      15.0, -15.0, 2.0, -2.0, 10, -10, 0.0, 0.0,
+                      15.0, -15.0, 2.0, -2.0, 10, -10, 0.0, 0.0,
+                      'robot', 'N/A', 1, 'DC', 'STD', 'Steel', 'SP-MAG2(80:20)', 'Invalid', 'STD', '1.0mm', '15mm', 0, 'None'
+                    ].join(',');
 
-                  setLiveWeldRows(old => {
-                    const header0 = old[0] || PANASONIC_OEM_HEADER_0;
-                    const header1 = old[1] || PANASONIC_OEM_HEADER_1;
-                    const dataRows = old.slice(2);
-                    return [header0, header1, ...dataRows.slice(-30), oemRow];
-                  });
+                    setLiveWeldRows(old => {
+                      const header0 = old[0] || PANASONIC_OEM_HEADER_0;
+                      const header1 = old[1] || PANASONIC_OEM_HEADER_1;
+                      const dataRows = old.slice(2);
+                      return [header0, header1, ...dataRows.slice(-30), oemRow];
+                    });
 
-                  // Asynchronously save to backend
-                  const ctrlSN = executingRobot.controllerSerialNumber || `SN-${executingRobot.id}`;
-                  fetch('/api/csv-output/append-raw', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      controllerSN: ctrlSN,
-                      cellId: currentStageId,
-                      workSN: numericWorkSN,
-                      row: oemRow
-                    })
-                  }).catch(() => {});
+                    // Asynchronously save to backend
+                    fetch('/api/csv-output/append-raw', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        controllerSN: ctrlSN,
+                        cellId: currentStageId,
+                        workSN: numericWorkSN,
+                        row: oemRow
+                      })
+                    }).catch(() => { });
+                  }
                 }
 
                 if (dataGenEventLogRef.current) {
@@ -1384,7 +1776,6 @@ export const FactoryDesigner: React.FC = () => {
         const milestoneKey = `${currentStageId}-done-${partSerial}`;
         if (isWeldingCell && lastLoggedMilestoneRef.current !== milestoneKey) {
           lastLoggedMilestoneRef.current = milestoneKey;
-          const timeStr = toLocalDateTime();
 
           const cellRobots = placedComponentsRef.current.filter(
             p => p.cellId === currentStageId && p.category === 'robot'
@@ -1392,25 +1783,30 @@ export const FactoryDesigner: React.FC = () => {
 
           if (cellRobots.length > 0 && dataGenOprevLogRef.current) {
             const primaryRobot = cellRobots[0];
-            const stageCell = cellsRef.current.find(c => c.id === currentStageId);
-            const programBeads = buildProgramBeadList(stageCell?.programs?.[0]);
-            const prog = primaryRobot.weldProgram || stageCell?.programs?.[0]?.id || `PRG-${primaryRobot.id.replace('-', '')}-001`;
-            const ctMin = primaryRobot.cycleTimeMin ?? 48;
-            const ctMax = primaryRobot.cycleTimeMax ?? 55;
-            const cycleTime = programBeads.length > 0
-              ? programBeads[programBeads.length - 1].cumulativeSec.toFixed(1)
-              : (ctMin + Math.random() * (ctMax - ctMin)).toFixed(1);
-            const currentA = primaryRobot.currentMin ? Math.floor((primaryRobot.currentMin + (primaryRobot.currentMax || 240)) / 2) : 220;
-            const voltageV = primaryRobot.voltageMin ? ((primaryRobot.voltageMin + (primaryRobot.voltageMax || 26)) / 2).toFixed(1) : '24.5';
-            const energy = ((currentA * Number(voltageV) * (Number(cycleTime) / 3600)) / 1000).toFixed(2);
-            const gas = (15.0 + Math.random() * 0.2).toFixed(1);
-            const wire = (7.5 * (Number(cycleTime) / 60) * 0.7).toFixed(1);
-            const opLine = `${timeStr}, ${partSerial}, ${currentStageId}, ${prog}, ${cycleTime}, ${energy}, ${gas}, ${wire}, PASS`;
-            setLiveOprevRows(old => {
-              const header = 'Timestamp,PartNo,Cell,Program,CycleTime_s,Energy_kWh,ShieldGas_L,WireUsed_m,Status';
-              const dataRows = old.filter(r => !r.startsWith('Timestamp'));
-              return [header, ...dataRows.slice(-30), opLine];
-            });
+            const ctrlSN = primaryRobot.controllerSerialNumber || controllerSerialForRobot(primaryRobot.id);
+            const workSN = runWorkSnMapRef.current[`${currentStageId}::${partSerial}`]?.[ctrlSN];
+            if (workSN) {
+              const stageCell = cellsRef.current.find(c => c.id === currentStageId);
+              const programBeads = buildProgramBeadList(stageCell?.programs?.[0]);
+              const cycleTimeNum = programBeads.length > 0
+                ? Number(programBeads[programBeads.length - 1].cumulativeSec.toFixed(1))
+                : Number((primaryRobot.cycleTimeMin ?? 48).toFixed(1));
+              const opLine = buildOprevlogRow('Program normal termination', {
+                workSN,
+                program: 'MASTER',
+                runningOnPosition: 'Begin',
+                logPosition: 'End',
+                runningTime: cycleTimeNum,
+                arcOnTime: cycleTimeNum,
+                powerOnTime: cycleTimeNum,
+              });
+              setLiveOprevRows(old => {
+                const title = old[0]?.startsWith('Panasonic Operation Event Log') ? old[0] : buildOprevlogTitleLine(ctrlSN);
+                const header = OPREVLOG_HEADER;
+                const dataRows = old.slice(2);
+                return [title, header, ...dataRows.slice(-30), opLine];
+              });
+            }
           }
 
           if (cellRobots.length > 0) {
@@ -1498,11 +1894,18 @@ export const FactoryDesigner: React.FC = () => {
         }
 
         // Clean sequence transition: cell1 completed -> go to next cell2!
+        if (nextStageId && cellsRef.current.some(c => c.id === nextStageId)) {
+          const nextKey = `${nextStageId}::${partSerial}`;
+          delete runWorkSnMapRef.current[nextKey];
+          delete runWorkSnFailedRef.current[nextKey];
+          void allocateWorkSnsForCellRun(nextStageId, partSerial);
+        }
         setActiveRouteStepIndex(nextIdx);
         stepProgressPctRef.current = 0;
         setStepProgressPct(0);
         lastLoggedMilestoneRef.current = '';
         loggedBeadIndicesRef.current.clear();
+        lastBeadTorchOffRef.current = {};
         const nextCellObj = cellsRef.current.find(c => c.id === nextStageId);
         const nextCellName = nextCellObj?.name || nextStageId;
         if (dataGenEventLogRef.current) {
@@ -1516,24 +1919,24 @@ export const FactoryDesigner: React.FC = () => {
 
       // Normal progress increment:
       // Material handling stations (LD-01, UL-01) advance faster since they are quick infeed/outfeed transfers
-      let increment = isWeldingCell ? 2 : 4;
+      let increment = (isWeldingCell ? 2 : 4) * (elapsedMs / 60);
       if (isWeldingCell) {
         const activeCell = cellsRef.current.find(c => c.id === currentStageId);
         const progBeads = buildProgramBeadList(activeCell?.programs?.[0]);
         if (progBeads.length > 0) {
           const totalCycleSec = progBeads[progBeads.length - 1].cumulativeSec;
           if (totalCycleSec > 0) {
-            increment = (0.06 / totalCycleSec) * 100;
+            increment = ((elapsedMs / 1000) / totalCycleSec) * 100;
           }
         }
       }
       const nextPct = Math.min(100, prev + increment);
       stepProgressPctRef.current = nextPct;
-      setStepProgressPct(Math.round(nextPct));
+      setStepProgressPct(nextPct);
     }, intervalMs);
 
     return () => clearInterval(timer);
-  }, [isRouteRunning, simSpeed]);
+  }, [isRouteRunning]);
 
   // Update cell statuses based on route execution & faults
   const effectiveCellStatuses = useMemo(() => {
@@ -1654,24 +2057,20 @@ export const FactoryDesigner: React.FC = () => {
 
   /* ── 6. Component Library Quick Add & Edit Handlers ── */
   const handleAddRobotQuick = () => {
-    // Name number = next consecutive auto-numbered position in the library
-    const nameN = allRobots.filter(r => !r.customName).length + 1;
-    // Id must be unique across both library and placed components
-    const usedIds = new Set([
-      ...allRobots.map(r => r.id),
-      ...placedComponents.map(p => p.id)
-    ]);
-    let idN = nameN;
-    while (usedIds.has(`R${idN}`)) idN++;
-    const id = `R${idN}`;
-    const name = `Robot ${nameN}`;
+    const { id, name, controllerSerialNumber } = allocateEquipmentIdentity(
+      'robot',
+      null,
+      placedComponents,
+      allRobots,
+      { isNewLibraryItem: true }
+    );
     const newDef: ComponentDef = {
       id,
       name,
       category: 'robot',
       type: 'Robot',
       model: 'Panasonic TM-1400',
-      controllerSerialNumber: `SN-R${idN}`,
+      controllerSerialNumber: controllerSerialNumber || controllerSerialForRobot(id),
       description: '6-Axis articulated arc welding robot',
       isCustom: true
     };
@@ -1680,17 +2079,13 @@ export const FactoryDesigner: React.FC = () => {
   };
 
   const handleAddFixtureQuick = () => {
-    // Name number = next consecutive auto-numbered position in the library
-    const nameN = allFixtures.filter(f => !f.customName).length + 1;
-    // Id must be unique across both library and placed components
-    const usedIds = new Set([
-      ...allFixtures.map(f => f.id),
-      ...placedComponents.map(p => p.id)
-    ]);
-    let idN = nameN;
-    while (usedIds.has(`F${idN}`)) idN++;
-    const id = `F${idN}`;
-    const name = `Fixture ${nameN}`;
+    const { id, name } = allocateEquipmentIdentity(
+      'fixture',
+      null,
+      placedComponents,
+      allFixtures,
+      { isNewLibraryItem: true }
+    );
     const newDef: ComponentDef = {
       id,
       name,
@@ -1751,12 +2146,12 @@ export const FactoryDesigner: React.FC = () => {
             prev.map(r =>
               r.id === editingComponent.id
                 ? {
-                    ...r,
-                    name: resolvedName,
-                    customName: nextCustomName,
-                    model: newCompModel.trim() || undefined,
-                    description: newCompDesc.trim() || undefined
-                  }
+                  ...r,
+                  name: resolvedName,
+                  customName: nextCustomName,
+                  model: newCompModel.trim() || undefined,
+                  description: newCompDesc.trim() || undefined
+                }
                 : r
             )
           );
@@ -1787,12 +2182,12 @@ export const FactoryDesigner: React.FC = () => {
             prev.map(f =>
               f.id === editingComponent.id
                 ? {
-                    ...f,
-                    name: resolvedName,
-                    customName: nextCustomName,
-                    model: newCompModel.trim() || undefined,
-                    description: newCompDesc.trim() || undefined
-                  }
+                  ...f,
+                  name: resolvedName,
+                  customName: nextCustomName,
+                  model: newCompModel.trim() || undefined,
+                  description: newCompDesc.trim() || undefined
+                }
                 : f
             )
           );
@@ -1928,19 +2323,13 @@ export const FactoryDesigner: React.FC = () => {
       let newName = '';
 
       if (isRobot) {
-        let num = 1;
-        while (placedComponents.some(p => p.id === `R${num}`)) {
-          num++;
-        }
-        newId = `R${num}`;
-        newName = def.isCustom && def.name && def.name !== 'Robot' ? def.name : `Robot ${num}`;
+        const allocated = allocateEquipmentIdentity('robot', def, placedComponents, allRobots);
+        newId = allocated.id;
+        newName = allocated.name;
       } else if (isFixture) {
-        let num = 1;
-        while (placedComponents.some(p => p.id === `F${num}`)) {
-          num++;
-        }
-        newId = `F${num}`;
-        newName = def.isCustom && def.name && def.name !== 'Fixture' ? def.name : `Fixture ${num}`;
+        const allocated = allocateEquipmentIdentity('fixture', def, placedComponents, allFixtures);
+        newId = allocated.id;
+        newName = allocated.name;
       } else {
         const prefix = 'ST';
         const existingPrefixCounts = placedComponents.filter(p => p.id.startsWith(prefix)).length;
@@ -2410,7 +2799,10 @@ export const FactoryDesigner: React.FC = () => {
                     >
                       <div className="min-w-0 flex-1 mr-1 flex items-center gap-1.5">
                         <Cpu className="w-3 h-3 shrink-0" style={{ color: '#f59e0b' }} />
-                        <div className="text-[11px] font-semibold truncate" style={{ color: '#c0d8f0' }}>{robot.name}</div>
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold truncate" style={{ color: '#c0d8f0' }}>{robot.name}</div>
+                          <div className="text-[9px] font-mono truncate" style={{ color: '#4a7fa8' }}>{robot.id}</div>
+                        </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
@@ -2481,7 +2873,10 @@ export const FactoryDesigner: React.FC = () => {
                     >
                       <div className="min-w-0 flex-1 mr-1 flex items-center gap-1.5">
                         <Sliders className="w-3 h-3 shrink-0" style={{ color: '#38bdf8' }} />
-                        <div className="text-[11px] font-semibold truncate" style={{ color: '#c0d8f0' }}>{fixture.name}</div>
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold truncate" style={{ color: '#c0d8f0' }}>{fixture.name}</div>
+                          <div className="text-[9px] font-mono truncate" style={{ color: '#4a7fa8' }}>{fixture.id}</div>
+                        </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
@@ -2602,11 +2997,10 @@ export const FactoryDesigner: React.FC = () => {
                           backgroundColor: Object.keys(cellFaults).length > 0 ? '#dc2626' : '#142035',
                           border: `1px solid ${Object.keys(cellFaults).length > 0 ? '#ef4444' : '#243550'}`
                         }}
-                        className={`w-full py-1 px-2 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
-                          Object.keys(cellFaults).length > 0
-                            ? 'text-white shadow-xs animate-pulse hover:bg-rose-700'
-                            : 'text-amber-400 hover:bg-[#1a2c47]'
-                        }`}
+                        className={`w-full py-1 px-2 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${Object.keys(cellFaults).length > 0
+                          ? 'text-white shadow-xs animate-pulse hover:bg-rose-700'
+                          : 'text-amber-400 hover:bg-[#1a2c47]'
+                          }`}
                         title="Trip a safety fault in active cell to test safety interlock"
                       >
                         <AlertTriangle className="w-3 h-3" />
@@ -3166,12 +3560,12 @@ export const FactoryDesigner: React.FC = () => {
                               <Zap className="w-3 h-3 fill-current text-amber-500 animate-bounce" />
                               Welding Part: {activePartSerial}
                             </span>
-                            <span className="font-mono text-emerald-700">{stepProgressPct}%</span>
+                            <span className="font-mono text-emerald-700">{Math.round(stepProgressPct)}%</span>
                           </div>
                           <div className="w-full bg-emerald-100 h-1.5 rounded-full overflow-hidden">
                             <div
                               className="bg-emerald-500 h-full transition-all duration-75"
-                              style={{ width: `${stepProgressPct}%` }}
+                              style={{ width: `${Math.round(stepProgressPct)}%` }}
                             />
                           </div>
                         </div>
@@ -3496,12 +3890,12 @@ export const FactoryDesigner: React.FC = () => {
                       const def = allRobots.find(r => r.id === defId);
                       if (!def) return;
 
-                      let num = 1;
-                      while (placedComponents.some(p => p.id === `R${num}`)) {
-                        num++;
-                      }
-                      const newId = `R${num}`;
-                      const newName = def.isCustom && def.name && !/^Robot(\s+\d+)?$/i.test(def.name) ? def.name : `Robot ${num}`;
+                      const { id: newId, name: newName } = allocateEquipmentIdentity(
+                        'robot',
+                        def,
+                        placedComponents,
+                        allRobots
+                      );
                       const robotConfig = getDefaultRobotConfig(newId, selectedCell.id);
                       const newRobot: PlacedComponent = {
                         id: newId,
@@ -3571,12 +3965,12 @@ export const FactoryDesigner: React.FC = () => {
                       const def = allFixtures.find(f => f.id === defId);
                       if (!def) return;
 
-                      let num = 1;
-                      while (placedComponents.some(p => p.id === `F${num}`)) {
-                        num++;
-                      }
-                      const newId = `F${num}`;
-                      const newName = def.isCustom && def.name && !/^Fixture(\s+\d+)?$/i.test(def.name) ? def.name : `Fixture ${num}`;
+                      const { id: newId, name: newName } = allocateEquipmentIdentity(
+                        'fixture',
+                        def,
+                        placedComponents,
+                        allFixtures
+                      );
                       const newFixture: PlacedComponent = {
                         id: newId,
                         defId: def.id,
@@ -3622,7 +4016,7 @@ export const FactoryDesigner: React.FC = () => {
                       style={{ backgroundColor: '#070e1c', border: '1px solid #162840' }}
                     >
                       {/* Program Header */}
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
                         <input
                           type="text"
                           value={prog.id}
@@ -3633,7 +4027,7 @@ export const FactoryDesigner: React.FC = () => {
                             setCells(prev => prev.map(c => c.id === selectedCell.id ? { ...c, programs: progs } : c));
                           }}
                           placeholder="e.g. PROG_1"
-                          className="bg-transparent text-xs font-mono font-bold focus:outline-none focus:ring-1 focus:ring-blue-500 rounded px-1.5 py-0.5"
+                          className="flex-1 min-w-0 bg-transparent text-xs font-mono font-bold focus:outline-none focus:ring-1 focus:ring-blue-500 rounded px-1.5 py-0.5"
                           style={{ color: '#f1f5f9' }}
                         />
                         <button
@@ -3643,7 +4037,7 @@ export const FactoryDesigner: React.FC = () => {
                             progs.splice(pIdx, 1);
                             setCells(prev => prev.map(c => c.id === selectedCell.id ? { ...c, programs: progs } : c));
                           }}
-                          className="text-[11px] font-semibold hover:opacity-80 transition-opacity flex items-center gap-0.5 cursor-pointer"
+                          className="shrink-0 whitespace-nowrap text-[11px] font-semibold hover:opacity-80 transition-opacity flex items-center gap-0.5 cursor-pointer"
                           style={{ color: '#fb7185' }}
                           title="Delete Program"
                         >

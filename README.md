@@ -20,8 +20,10 @@ The complete architecture, operational workflows, and Low-Level Design (LLD) are
    - ProductionQueueEngine sequential execution state machine with `pauseRequested` support
    - EquipmentManager hardware reservation locks & availability pool
    - WeldingSimulationEngine (100ms telemetry tick with realistic electrical noise)
-   - Panasonic controller CSV writer (OEM 109-column WELDEVLOG, OPREVLOG, 8-line header Waveform files)
-   - Local-time (`YYYY-MM-DD HH:mm:ss.SSS`) formatting inside CSV outputs; ISO-8601 strings in API metadata
+   - Panasonic controller CSV writer (OEM 109-column WELDEVLOG; 98-column OPREVLOG; 8-line reference header Waveform files with 13-column 100ms sample rows)
+   - Work S/N: plain integer per controller (starts at 2510, increments per completed part), persisted in `csv-output/state/work-sn.json`
+   - Only working robots (assigned to a step and receiving ≥1 bead) get OPREVLOG, WELDEVLOG, and Waveform files
+   - ISO-8601 strings in API metadata; OPREVLOG uses six un-padded integer timestamp columns; Waveform uses zero-padded `Log start` columns
    - WAMP client service with scan status reasons (`/barcode` topic publishing)
    - Multi-layer request validation, backend-anchored config (`CSV_OUTPUT_DIR` / `STORAGE_DIR`), and directory containment security
 
@@ -75,6 +77,7 @@ npm run dev
 - `GET /api/events` - Audit event logs
 
 ### Panasonic CSV Outputs & Traceability
+- Output folder: `backend/data/csv-output/<controller serial>/` (by default the controller serial equals the robot id, e.g. `R1`, `R2`)
 - `GET /api/csv-output` - Query generated CSV metadata (filters by `cellId`, `controllerSN`)
 - `GET /api/csv-output/content?path=...` - Read CSV file (enforces strict directory containment; 403 on traversal/non-CSV, 404 on missing)
 - `POST /api/csv-output/append-raw` - Append raw 109-column OEM WELDEVLOG record

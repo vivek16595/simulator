@@ -18,14 +18,19 @@ import {
 import { api } from '../services/api';
 
 interface NewRobotEntry {
+  id: string;
   name: string;
   serialNumber: string;
   model: string;
+  serialEdited?: boolean;
+  nameEdited?: boolean;
 }
 
 interface NewFixtureEntry {
+  id: string;
   name: string;
   beadCount: number;
+  nameEdited?: boolean;
 }
 
 interface CreateCellModalProps {
@@ -81,17 +86,35 @@ export const CreateCellModal: React.FC<CreateCellModalProps> = ({
   const robotDropdownRef = useRef<HTMLDivElement>(null);
   const fixtureDropdownRef = useRef<HTMLDivElement>(null);
 
+  const getNextFreeEquipment = (type: 'robot' | 'fixture', extraUsedIds: string[] = []) => {
+    const prefix = type === 'robot' ? 'R' : 'F';
+    const label = type === 'robot' ? 'Robot' : 'Fixture';
+    const used = new Set([
+      ...availableEquipment.map((e) => e.id.toUpperCase()),
+      ...extraUsedIds.map((id) => id.toUpperCase())
+    ]);
+    let n = 1;
+    while (used.has(`${prefix}${n}`)) n++;
+    const id = `${prefix}${n}`;
+    return { id, name: `${label} ${n}` };
+  };
+
   // Option A (New Equipment) State
-  const [newRobots, setNewRobots] = useState<NewRobotEntry[]>([
-    {
-      name: 'Panasonic TM-1400 New',
-      serialNumber: `SN-NEW-${Math.floor(10000 + Math.random() * 90000)}`,
-      model: 'Panasonic TM-1400'
-    }
-  ]);
-  const [newFixtures, setNewFixtures] = useState<NewFixtureEntry[]>([
-    { name: 'Station Alpha Rotating Clamp', beadCount: 2 }
-  ]);
+  const [newRobots, setNewRobots] = useState<NewRobotEntry[]>(() => {
+    const first = getNextFreeEquipment('robot');
+    return [
+      {
+        id: first.id,
+        name: first.name,
+        serialNumber: first.id,
+        model: 'Panasonic TM-1400'
+      }
+    ];
+  });
+  const [newFixtures, setNewFixtures] = useState<NewFixtureEntry[]>(() => {
+    const first = getNextFreeEquipment('fixture');
+    return [{ id: first.id, name: first.name, beadCount: 2 }];
+  });
 
   // Initialize fields on open
   useEffect(() => {
@@ -99,6 +122,17 @@ export const CreateCellModal: React.FC<CreateCellModalProps> = ({
       if (!cellId) setCellId(nextCellId);
       if (!cellName) setCellName(nextCellName);
       if (!targetPartName) setTargetPartName('Chassis Sub-Frame Seam');
+      const firstRobot = getNextFreeEquipment('robot');
+      setNewRobots([
+        {
+          id: firstRobot.id,
+          name: firstRobot.name,
+          serialNumber: firstRobot.id,
+          model: 'Panasonic TM-1400'
+        }
+      ]);
+      const firstFixture = getNextFreeEquipment('fixture');
+      setNewFixtures([{ id: firstFixture.id, name: firstFixture.name, beadCount: 2 }]);
     }
   }, [isOpen, nextCellId, nextCellName]);
 
@@ -137,14 +171,18 @@ export const CreateCellModal: React.FC<CreateCellModalProps> = ({
 
   // Helpers for Option A
   const addNewRobot = () => {
-    setNewRobots((prev) => [
-      ...prev,
-      {
-        name: `Robot ${prev.length + 1}`,
-        serialNumber: `SN-NEW-${Math.floor(10000 + Math.random() * 90000)}`,
-        model: 'Panasonic TM-1400'
-      }
-    ]);
+    setNewRobots((prev) => {
+      const next = getNextFreeEquipment('robot', prev.map((r) => r.id));
+      return [
+        ...prev,
+        {
+          id: next.id,
+          name: next.name,
+          serialNumber: next.id,
+          model: 'Panasonic TM-1400'
+        }
+      ];
+    });
   };
 
   const removeNewRobot = (index: number) => {
@@ -153,14 +191,34 @@ export const CreateCellModal: React.FC<CreateCellModalProps> = ({
   };
 
   const updateNewRobot = (index: number, field: keyof NewRobotEntry, value: string) => {
-    setNewRobots((prev) => prev.map((r, i) => (i === index ? { ...r, [field]: value } : r)));
+    setNewRobots((prev) =>
+      prev.map((r, i) => {
+        if (i !== index) return r;
+        if (field === 'id') {
+          const m = value.trim().match(/^R(\d+)$/i);
+          return {
+            ...r,
+            id: value,
+            serialNumber: r.serialEdited ? r.serialNumber : value,
+            name: r.nameEdited ? r.name : m ? `Robot ${parseInt(m[1], 10)}` : r.name
+          };
+        }
+        if (field === 'serialNumber') {
+          return { ...r, serialNumber: value, serialEdited: true };
+        }
+        if (field === 'name') {
+          return { ...r, name: value, nameEdited: true };
+        }
+        return { ...r, [field]: value };
+      })
+    );
   };
 
   const addNewFixture = () => {
-    setNewFixtures((prev) => [
-      ...prev,
-      { name: `Fixture ${prev.length + 1}`, beadCount: 2 }
-    ]);
+    setNewFixtures((prev) => {
+      const next = getNextFreeEquipment('fixture', prev.map((f) => f.id));
+      return [...prev, { id: next.id, name: next.name, beadCount: 2 }];
+    });
   };
 
   const removeNewFixture = (index: number) => {
@@ -169,7 +227,23 @@ export const CreateCellModal: React.FC<CreateCellModalProps> = ({
   };
 
   const updateNewFixture = (index: number, field: keyof NewFixtureEntry, value: string | number) => {
-    setNewFixtures((prev) => prev.map((f, i) => (i === index ? { ...f, [field]: value } : f)));
+    setNewFixtures((prev) =>
+      prev.map((f, i) => {
+        if (i !== index) return f;
+        if (field === 'id' && typeof value === 'string') {
+          const m = value.trim().match(/^F(\d+)$/i);
+          return {
+            ...f,
+            id: value,
+            name: f.nameEdited ? f.name : m ? `Fixture ${parseInt(m[1], 10)}` : f.name
+          };
+        }
+        if (field === 'name' && typeof value === 'string') {
+          return { ...f, name: value, nameEdited: true };
+        }
+        return { ...f, [field]: value };
+      })
+    );
   };
 
   const resetState = () => {
@@ -215,7 +289,7 @@ export const CreateCellModal: React.FC<CreateCellModalProps> = ({
         return {
           id: rId,
           name: item?.name || rId,
-          controllerSerialNumber: item?.controllerSerialNumber || `SN-${rId}`,
+          controllerSerialNumber: item?.controllerSerialNumber || rId,
           model: item?.model || 'Panasonic Standard',
           cellId: trimmedCellId,
           status: 'Ready',
@@ -319,30 +393,18 @@ export const CreateCellModal: React.FC<CreateCellModalProps> = ({
         throw new Error('Please add at least one fixture.');
       }
 
-      for (let i = 0; i < newRobots.length; i++) {
-        if (!newRobots[i].serialNumber.trim()) {
-          throw new Error(`Robot #${i + 1} is missing a serial number.`);
-        }
-      }
-
       const trimmedCellId = cellId.trim().toUpperCase();
-      const assignedIds = new Set<string>();
 
       const robots: Robot[] = newRobots.map((r, i) => {
-        let idx = i + 1;
-        let robotId = `ROBOT-${trimmedCellId}-${String(idx).padStart(2, '0')}`;
-        while (
-          assignedIds.has(robotId) ||
-          availableEquipment.some((e) => e.id === robotId && e.currentCellId && e.currentCellId !== trimmedCellId)
-        ) {
-          idx++;
-          robotId = `ROBOT-${trimmedCellId}-${String(idx).padStart(2, '0')}`;
+        const robotId = r.id.trim();
+        if (!robotId) {
+          throw new Error(`Robot #${i + 1} is missing an ID.`);
         }
-        assignedIds.add(robotId);
+        const serial = r.serialNumber.trim() || robotId;
         return {
           id: robotId,
-          name: r.name || `Robot ${i + 1}`,
-          controllerSerialNumber: r.serialNumber,
+          name: r.name.trim() || `Robot ${i + 1}`,
+          controllerSerialNumber: serial,
           model: r.model || 'Panasonic TM-1400',
           cellId: trimmedCellId,
           status: 'Ready' as const,
@@ -353,19 +415,13 @@ export const CreateCellModal: React.FC<CreateCellModalProps> = ({
       const allRobotIds = robots.map((r) => r.id);
 
       const fixtures: Fixture[] = newFixtures.map((f, i) => {
-        let idx = i + 1;
-        let fixtureId = `FIX-${trimmedCellId}-${String(idx).padStart(2, '0')}`;
-        while (
-          assignedIds.has(fixtureId) ||
-          availableEquipment.some((e) => e.id === fixtureId && e.currentCellId && e.currentCellId !== trimmedCellId)
-        ) {
-          idx++;
-          fixtureId = `FIX-${trimmedCellId}-${String(idx).padStart(2, '0')}`;
+        const fixtureId = f.id.trim();
+        if (!fixtureId) {
+          throw new Error(`Fixture #${i + 1} is missing an ID.`);
         }
-        assignedIds.add(fixtureId);
         return {
           id: fixtureId,
-          name: f.name || `Fixture ${i + 1}`,
+          name: f.name.trim() || `Fixture ${i + 1}`,
           cellId: trimmedCellId,
           status: 'Ready' as const,
           assignedRobotIds: allRobotIds,
@@ -1001,24 +1057,35 @@ export const CreateCellModal: React.FC<CreateCellModalProps> = ({
                 {newRobots.map((robot, index) => (
                   <div
                     key={index}
-                    className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center bg-white p-2.5 rounded-lg border border-slate-200"
+                    className="grid grid-cols-[90px_1fr_1fr_auto] gap-2 items-center bg-white p-2.5 rounded-lg border border-slate-200"
                   >
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Robot ID *</label>
+                      <input
+                        type="text"
+                        value={robot.id}
+                        onChange={(e) => updateNewRobot(index, 'id', e.target.value)}
+                        placeholder="e.g. R5"
+                        className="w-full bg-slate-50 border border-slate-200 rounded px-2 py-1 text-xs text-slate-900 font-mono focus:bg-white focus:border-blue-600 outline-none"
+                      />
+                    </div>
                     <div>
                       <label className="block text-[10px] text-slate-500 mb-0.5">Robot Name</label>
                       <input
                         type="text"
                         value={robot.name}
                         onChange={(e) => updateNewRobot(index, 'name', e.target.value)}
-                        placeholder="e.g. TM-1400 #1"
+                        placeholder="e.g. Robot 5"
                         className="w-full bg-slate-50 border border-slate-200 rounded px-2 py-1 text-xs text-slate-900 focus:bg-white focus:border-blue-600 outline-none"
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-slate-500 mb-0.5">Serial Number *</label>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Serial Number</label>
                       <input
                         type="text"
                         value={robot.serialNumber}
                         onChange={(e) => updateNewRobot(index, 'serialNumber', e.target.value)}
+                        placeholder="Defaults to ID"
                         className="w-full bg-slate-50 border border-slate-200 rounded px-2 py-1 text-xs text-slate-900 font-mono focus:bg-white focus:border-blue-600 outline-none"
                       />
                     </div>
@@ -1059,15 +1126,25 @@ export const CreateCellModal: React.FC<CreateCellModalProps> = ({
                 {newFixtures.map((fixture, index) => (
                   <div
                     key={index}
-                    className="grid grid-cols-[1fr_80px_auto] gap-2 items-center bg-white p-2.5 rounded-lg border border-slate-200"
+                    className="grid grid-cols-[90px_1fr_80px_auto] gap-2 items-center bg-white p-2.5 rounded-lg border border-slate-200"
                   >
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Fixture ID *</label>
+                      <input
+                        type="text"
+                        value={fixture.id}
+                        onChange={(e) => updateNewFixture(index, 'id', e.target.value)}
+                        placeholder="e.g. F5"
+                        className="w-full bg-slate-50 border border-slate-200 rounded px-2 py-1 text-xs text-slate-900 font-mono focus:bg-white focus:border-amber-600 outline-none"
+                      />
+                    </div>
                     <div>
                       <label className="block text-[10px] text-slate-500 mb-0.5">Fixture Name</label>
                       <input
                         type="text"
                         value={fixture.name}
                         onChange={(e) => updateNewFixture(index, 'name', e.target.value)}
-                        placeholder="e.g. Clamping Table A"
+                        placeholder="e.g. Fixture 5"
                         className="w-full bg-slate-50 border border-slate-200 rounded px-2 py-1 text-xs text-slate-900 focus:bg-white focus:border-amber-600 outline-none"
                       />
                     </div>

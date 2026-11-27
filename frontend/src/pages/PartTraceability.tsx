@@ -11,6 +11,7 @@ export const PartTraceability: React.FC = () => {
   const [selectedCellId, setSelectedCellId] = useState(activeCell?.id || 'CELL-01');
   const [scanResult, setScanResult] = useState<any | null>(null);
   const [traceData, setTraceData] = useState<any | null>(null);
+  const [noWorkpieceYet, setNoWorkpieceYet] = useState(false);
   const [loading, setLoading] = useState(false);
   const [inspectFile, setInspectFile] = useState<CsvFileMetadata | null>(null);
 
@@ -20,13 +21,19 @@ export const PartTraceability: React.FC = () => {
 
     try {
       setLoading(true);
+      setTraceData(null);
+      setNoWorkpieceYet(false);
       const res = await api.scanBarcode(selectedCellId, barcodeInput.trim());
       setScanResult(res);
 
       const cell = cells.find((c) => c.id === selectedCellId);
-      const currentWorkSN = cell?.fixtures[0]?.currentJobWorkSN || '1234567890';
-      const trace = await api.getTraceability(currentWorkSN);
-      setTraceData(trace);
+      const currentWorkSN = cell?.fixtures.find((f) => f.currentJobWorkSN)?.currentJobWorkSN;
+      if (!currentWorkSN) {
+        setNoWorkpieceYet(true);
+      } else {
+        const trace = await api.getTraceability(currentWorkSN);
+        setTraceData(trace);
+      }
     } catch (err: any) {
       alert(`Barcode Scan error: ${err.message}`);
     } finally {
@@ -102,9 +109,16 @@ export const PartTraceability: React.FC = () => {
                 </div>
               </div>
             </div>
-            <span className="badge badge-ready font-mono text-[10px]">
-              {scanResult.publishedSuccessfully ? 'DELIVERED (WAMP)' : 'LOCAL_FALLBACK'}
-            </span>
+            <div className="text-right">
+              <span className="badge badge-ready font-mono text-[10px]">
+                {scanResult.publishedSuccessfully ? 'DELIVERED (WAMP)' : 'LOCAL_FALLBACK'}
+              </span>
+              {!scanResult.publishedSuccessfully && scanResult.reason && (
+                <div className="text-[11px] text-slate-500 mt-1">
+                  {scanResult.reason}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs bg-slate-50 p-3.5 rounded-lg border border-slate-100">
@@ -126,7 +140,11 @@ export const PartTraceability: React.FC = () => {
             <h5 className="text-xs font-semibold uppercase text-slate-600 mb-2.5 flex items-center gap-1.5">
               <FileSpreadsheet className="w-4 h-4 text-slate-700" /> Associated Panasonic CSV Artifacts
             </h5>
-            {traceData?.associatedCsvFiles && traceData.associatedCsvFiles.length > 0 ? (
+            {noWorkpieceYet ? (
+              <div className="p-6 text-center rounded-lg border border-dashed border-slate-200 bg-slate-50 text-slate-400 text-xs">
+                No workpiece has run on this cell yet
+              </div>
+            ) : traceData?.associatedCsvFiles && traceData.associatedCsvFiles.length > 0 ? (
               <div className="space-y-2">
                 {traceData.associatedCsvFiles.map((f: CsvFileMetadata) => (
                   <div
@@ -145,7 +163,7 @@ export const PartTraceability: React.FC = () => {
               </div>
             ) : (
               <div className="p-6 text-center rounded-lg border border-dashed border-slate-200 bg-slate-50 text-slate-400 text-xs">
-                No CSV files generated for this workpiece serial yet. Execute a cell weld to produce Panasonic WELDEVLOG and Waveform records.
+                No CSV files found for this workpiece serial
               </div>
             )}
           </div>

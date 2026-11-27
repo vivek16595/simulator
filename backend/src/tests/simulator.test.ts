@@ -116,8 +116,8 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
 
   // Scenario 2: Create a cell using compatible existing equipment
   it('Scenario 2: Creates a cell using compatible existing equipment from registry', () => {
-    const existingRobot = equipmentManager.getEquipmentById('ROBOT-PANO-03');
-    const existingFixture = equipmentManager.getEquipmentById('FIX-HEAVY-01');
+    const existingRobot = equipmentManager.getEquipmentById('R3');
+    const existingFixture = equipmentManager.getEquipmentById('F3');
     expect(existingRobot).toBeDefined();
     expect(existingFixture).toBeDefined();
 
@@ -219,17 +219,17 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
 
   // Scenario 5: Prevent one physical robot from running in two cells simultaneously
   it('Scenario 5: Prevents one physical robot from running in two cells simultaneously', () => {
-    equipmentManager.reserveEquipmentForCell('CELL-01', ['ROBOT-PANO-01'], ['FIX-TABLE-A']);
+    equipmentManager.reserveEquipmentForCell('CELL-01', ['R1'], ['F1']);
 
-    // Attempting to reserve ROBOT-PANO-01 for another cell simultaneously must throw
+    // Attempting to reserve R1 for another cell simultaneously must throw
     expect(() => {
-      equipmentManager.reserveEquipmentForCell('CELL-02', ['ROBOT-PANO-01'], ['FIX-TABLE-B']);
+      equipmentManager.reserveEquipmentForCell('CELL-02', ['R1'], ['F2']);
     }).toThrow(/currently actively locked/i);
 
     // After release, it can be acquired
     equipmentManager.releaseEquipmentForCell('CELL-01');
     expect(() => {
-      equipmentManager.reserveEquipmentForCell('CELL-02', ['ROBOT-PANO-01'], ['FIX-TABLE-B']);
+      equipmentManager.reserveEquipmentForCell('CELL-02', ['R1'], ['F2']);
     }).not.toThrow();
   });
 
@@ -399,7 +399,7 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
     ]);
 
     // Inject fault immediately into Cell A
-    simulationEngine.injectFault('CELL-01', 'FIX-TABLE-A', 'Simulated Gas Flow Loss Interlock');
+    simulationEngine.injectFault('CELL-01', 'F1', 'Simulated Gas Flow Loss Interlock');
 
     // Attempt start
     await queueEngine.startQueue();
@@ -466,16 +466,28 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
     expect(weldevlogContent).toContain('Year(log timing),Month(log timing)');
     expect(weldevlogContent).toContain(workSN);
 
-    // 2. OPREVLOG
+    // 2. OPREVLOG (98-column Panasonic format)
     const oprevlogPath = await csvWriter.writeOprevlog(
       ctrlSN,
       'CELL-01',
-      'EVT_POWER_ON',
+      'First time program start',
       'Controller powered on'
     );
     expect(fs.existsSync(oprevlogPath)).toBe(true);
     const oprevlogContent = fs.readFileSync(oprevlogPath, 'utf-8');
-    expect(oprevlogContent).toContain('DateTime,EventCode,EventDescription');
+    // Title line
+    expect(oprevlogContent).toContain(`Panasonic Operation Event Log,2,Controller S/N,${ctrlSN}`);
+    // 98-column header
+    expect(oprevlogContent).toContain('Year(log timing),Month(log timing)');
+    expect(oprevlogContent).toContain('User ID');
+    // Data row contains correct event and has 98 columns
+    const opLines = oprevlogContent.split(/\r?\n/).filter(l => l.trim().length > 0);
+    // opLines[0]=title, opLines[1]=header, opLines[2]=first data row
+    expect(opLines.length).toBeGreaterThanOrEqual(3);
+    const dataRow = opLines[2];
+    expect(dataRow).toContain('First time program start');
+    const dataCols = dataRow.split(',');
+    expect(dataCols.length).toBe(98);
 
     // 3. Waveform (exact 8-line header)
     const beadStart = new Date(Date.now() - 2000);
@@ -525,15 +537,25 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
     expect(fs.existsSync(path.join(testOutputDir, ctrlSN, wfDuplicate))).toBe(true);
 
     const wfLines = fs.readFileSync(wfPath, 'utf-8').split(/\r?\n/);
-    expect(wfLines[0]).toBe('[HEADER]');
-    expect(wfLines[1]).toBe('FILE_FORMAT=PANASONIC_WAVEFORM_V2');
-    expect(wfLines[2]).toBe('ROBOT_MODEL=Panasonic TM-1400');
-    expect(wfLines[3]).toBe(`CONTROLLER_SN=${ctrlSN}`);
-    expect(wfLines[4]).toBe('PROGRAM_NO=PRG-01');
-    expect(wfLines[5]).toBe('BEAD_NO=1');
-    expect(wfLines[6]).toBe('SAMPLING_INTERVAL_MS=100');
-    expect(wfLines[7]).toBe(`TIMESTAMP=${csvWriter.formatLocalDateTime(beadStart)}`);
-    expect(wfLines[8]).toBe('Time_s,Current_A,Voltage_V,WireFeed_m_min,GasFlow_L_min');
+    // Exact 8-line reference header
+    expect(wfLines[0]).toContain(`Panasonic Weld Waveform,2,Controller S/N,${ctrlSN}`);
+    expect(wfLines[1]).toMatch(/^Log start,\d{4},\d{2},\d{2},\d{2},\d{2},\d{2},Log end,/);
+    expect(wfLines[2]).toBe('Sampling [ms],100');
+    expect(wfLines[3]).toMatch(/^None,,None,,/);
+    // Line 4: arc monitor
+    expect(wfLines[4]).toContain('Arc monitor number 1');
+    // Line 5: Work S/N line
+    expect(wfLines[5]).toContain('Work S/N');
+    expect(wfLines[5]).toContain('Weld line ID');
+    expect(wfLines[5]).toContain('User ID,robot');
+    // Line 6: weld char
+    expect(wfLines[6]).toContain('Weld char. No.');
+    // Line 7: 13-column sample header
+    expect(wfLines[7]).toBe('Program,Position,Weld error,Command current [A],Command voltage [V],Weld speed [m/min],Current output [A],Voltage output [V],Short count,Instant arc-lack time [ms],Motor current [A],Wire speed [m/min],Pulse frequency [Hz]');
+    // Line 8+: 13-column data rows
+    expect(wfLines[8]).toBeDefined();
+    const sampleCols = wfLines[8].split(',');
+    expect(sampleCols.length).toBe(13);
   });
 
   // Scenario 14: Barcode scanning does NOT write to controller CSV files
@@ -757,10 +779,10 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
     }
 
     // Assert locks are released
-    expect(equipmentManager.isEquipmentInUse('ROBOT-PANO-01')).toBe(false);
-    expect(equipmentManager.isEquipmentInUse('ROBOT-PANO-02')).toBe(false);
-    expect(equipmentManager.isEquipmentInUse('FIX-TABLE-A')).toBe(false);
-    expect(equipmentManager.isEquipmentInUse('FIX-TABLE-B')).toBe(false);
+    expect(equipmentManager.isEquipmentInUse('R1')).toBe(false);
+    expect(equipmentManager.isEquipmentInUse('R2')).toBe(false);
+    expect(equipmentManager.isEquipmentInUse('F1')).toBe(false);
+    expect(equipmentManager.isEquipmentInUse('F2')).toBe(false);
 
     // Check OPREVLOG entries for robot controller
     const ctrlSN = cell.robots[0].controllerSerialNumber;
@@ -777,7 +799,7 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
     const restarted = await simulationEngine.executeCell('CELL-01');
     expect(restarted).toBe(true);
     expect(stateManager.getCellById('CELL-01')!.status).toBe('Completed');
-    expect(equipmentManager.isEquipmentInUse('ROBOT-PANO-01')).toBe(false);
+    expect(equipmentManager.isEquipmentInUse('R1')).toBe(false);
   });
 
   it('Bug 3 & 4: Injected fault results in Faulted state with EVT_ALARM_FAULT', async () => {
@@ -788,7 +810,7 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
     expect(simulationEngine.isCellSimulating('CELL-01')).toBe(true);
 
     // Inject fault
-    simulationEngine.injectFault('CELL-01', 'FIX-TABLE-A', 'Simulated Torch Collision');
+    simulationEngine.injectFault('CELL-01', 'F1', 'Simulated Torch Collision');
 
     let threwFault = false;
     try {
@@ -806,11 +828,11 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       expect(r.status).toBe('Faulted');
       expect(r.arcOn).toBe(false);
     }
-    const fixtureA = cell.fixtures.find(f => f.id === 'FIX-TABLE-A')!;
+    const fixtureA = cell.fixtures.find(f => f.id === 'F1')!;
     expect(fixtureA.status).toBe('Faulted');
 
     // Locks released
-    expect(equipmentManager.isEquipmentInUse('ROBOT-PANO-01')).toBe(false);
+    expect(equipmentManager.isEquipmentInUse('R1')).toBe(false);
 
     // Check OPREVLOG has EVT_ALARM_FAULT
     const ctrlSN = cell.robots[0].controllerSerialNumber;
@@ -831,9 +853,9 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       status: 'Ready',
       robots: [
         {
-          id: 'ROBOT-PANO-03',
+          id: 'R3',
           name: 'Robot 3',
-          controllerSerialNumber: 'SN-CTRL-98501',
+          controllerSerialNumber: 'R3',
           model: 'Panasonic TL-1800',
           cellId: 'CELL-QUEUE-STOP-TEST',
           status: 'Ready',
@@ -842,11 +864,11 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       ],
       fixtures: [
         {
-          id: 'FIX-HEAVY-01',
+          id: 'F3',
           name: 'Fix Heavy 1',
           cellId: 'CELL-QUEUE-STOP-TEST',
           status: 'Ready',
-          assignedRobotIds: ['ROBOT-PANO-03'],
+          assignedRobotIds: ['R3'],
           currentBeadIndex: 0,
           totalBeads: 1,
           progressPct: 0
@@ -881,8 +903,8 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       ],
       assignments: [
         {
-          fixtureId: 'FIX-HEAVY-01',
-          robotIds: ['ROBOT-PANO-03'],
+          fixtureId: 'F3',
+          robotIds: ['R3'],
           programId: 'PRG-Q2'
         }
       ],
@@ -914,12 +936,12 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
   it('Bug 5: With 2 robots on a fixture, no bead number appears in both controllers WELDEVLOG files', async () => {
     simulationEngine.setSpeedMultiplier(100.0);
 
-    // Execute CELL-01 which has FIX-TABLE-A assigned to ROBOT-PANO-01 and ROBOT-PANO-02
+    // Execute CELL-01 which has F1 assigned to R1 and R2
     const success = await simulationEngine.executeCell('CELL-01');
     expect(success).toBe(true);
 
-    const ctrl1 = 'SN-CTRL-98421';
-    const ctrl2 = 'SN-CTRL-98422';
+    const ctrl1 = 'R1';
+    const ctrl2 = 'R2';
 
     // Find WELDEVLOG files in testOutputDir for both controllers
     const dir1 = path.join(testOutputDir, ctrl1);
@@ -988,17 +1010,17 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
     expect(onStepEvents.length).toBeGreaterThan(0);
     for (const ev of onStepEvents) {
       expect(ev.robotId).toBeDefined();
-      expect(['ROBOT-PANO-01', 'ROBOT-PANO-02']).toContain(ev.robotId);
+      expect(['R1', 'R2']).toContain(ev.robotId);
       expect(ev.telemetry).toBeDefined();
       expect(ev.telemetry.current).toBeGreaterThan(0);
     }
 
     // 2. Only active robot has arcOn=true during bead, other is false
     for (const arc of arcStatesDuringWelding) {
-      if (arc.robotId === 'ROBOT-PANO-01') {
+      if (arc.robotId === 'R1') {
         expect(arc.arcOn1).toBe(true);
         expect(arc.arcOn2).toBe(false);
-      } else if (arc.robotId === 'ROBOT-PANO-02') {
+      } else if (arc.robotId === 'R2') {
         expect(arc.arcOn1).toBe(false);
         expect(arc.arcOn2).toBe(true);
       }
@@ -1116,9 +1138,9 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       status: 'Ready',
       robots: [
         {
-          id: 'ROBOT-PANO-04',
+          id: 'R4',
           name: 'Robot 4',
-          controllerSerialNumber: 'SN-CTRL-98502',
+          controllerSerialNumber: 'R4',
           model: 'Panasonic TL-1800',
           cellId: 'CELL-QUEUE-RESTART-02',
           status: 'Ready',
@@ -1127,11 +1149,11 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       ],
       fixtures: [
         {
-          id: 'FIX-HEAVY-02',
+          id: 'F4',
           name: 'Fix Heavy 2',
           cellId: 'CELL-QUEUE-RESTART-02',
           status: 'Ready',
-          assignedRobotIds: ['ROBOT-PANO-04'],
+          assignedRobotIds: ['R4'],
           currentBeadIndex: 0,
           totalBeads: 1,
           progressPct: 0
@@ -1166,8 +1188,8 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       ],
       assignments: [
         {
-          fixtureId: 'FIX-HEAVY-02',
-          robotIds: ['ROBOT-PANO-04'],
+          fixtureId: 'F4',
+          robotIds: ['R4'],
           programId: 'PRG-QR2'
         }
       ],
@@ -1216,7 +1238,7 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
   });
 
   it('Bug 6: clearFault sets cell, robots and fixtures back to Ready and clears faultMessage', () => {
-    simulationEngine.injectFault('CELL-01', 'FIX-TABLE-A', 'Test Interlock Fault');
+    simulationEngine.injectFault('CELL-01', 'F1', 'Test Interlock Fault');
     const cell = stateManager.getCellById('CELL-01')!;
     expect(cell.status).toBe('Faulted');
     expect(cell.faultMessage).toBe('Test Interlock Fault');
@@ -1258,7 +1280,7 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
     await new Promise(r => setTimeout(r, 40));
 
     // Inject fault into Cell 1
-    simulationEngine.injectFault('CELL-01', 'FIX-TABLE-A', 'Simulated Wire Feed Motor Stutter');
+    simulationEngine.injectFault('CELL-01', 'F1', 'Simulated Wire Feed Motor Stutter');
     await new Promise(r => setTimeout(r, 60));
 
     // Confirm cell, robots and fixtures are Faulted
@@ -1343,7 +1365,7 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
     await queueEngine.startQueue();
     await new Promise(r => setTimeout(r, 40));
 
-    simulationEngine.injectFault('CELL-01', 'FIX-TABLE-A', 'Overheat Fault');
+    simulationEngine.injectFault('CELL-01', 'F1', 'Overheat Fault');
     await new Promise(r => setTimeout(r, 60));
 
     // Check broadcast types in order so far
@@ -1536,7 +1558,7 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
     const historyCount = stateManager.getHistory().length;
 
     // 3. Equipment locked
-    equipmentManager.reserveEquipmentForCell('OTHER-CELL', ['ROBOT-PANO-01'], ['FIX-TABLE-A']);
+    equipmentManager.reserveEquipmentForCell('OTHER-CELL', ['R1'], ['F1']);
     await expect(simulationEngine.executeCell('CELL-01')).rejects.toThrow(/currently in use|Equipment/);
     expect(stateManager.getHistory().length).toBe(historyCount);
   });
@@ -1744,7 +1766,7 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
     simulationEngine.clearFault('CELL-01');
 
     // Pre-check 2: Equipment locked by another cell -> 409, no FAULT_INJECTED broadcast
-    equipmentManager.reserveEquipmentForCell('OTHER-CELL-LOCK', ['ROBOT-PANO-01'], []);
+    equipmentManager.reserveEquipmentForCell('OTHER-CELL-LOCK', ['R1'], []);
     broadcastEvents.length = 0;
     const lockRes = await app.inject({ method: 'POST', url: '/api/cells/CELL-01/manual-start' });
     expect(lockRes.statusCode).toBe(409);
@@ -2205,7 +2227,7 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       lengthMm: 50,
       status: 'Completed' as const
     };
-    const ctrlSN = 'SN-CTRL-98421';
+    const ctrlSN = 'R1';
     await csvWriter.writeWeldevlog(ctrlSN, 'CELL-01', '1234567890', 'PRG-01', 'SUB-01', dummyBead);
     await csvWriter.writeWaveform(ctrlSN, 'CELL-01', 'Panasonic TM-1400', '1234567890', 'PRG-01', 'SUB-01', dummyBead);
 
@@ -2429,6 +2451,52 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       expect(JSON.parse(res.body).error).toMatch(/name/i);
     });
 
+    it('POST /api/equipment with invalid id returns 400', async () => {
+      const { app } = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/equipment',
+        payload: { id: 'bad id!', type: 'robot', name: 'Invalid ID Robot' }
+      });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).error).toMatch(/Invalid equipment ID/i);
+    });
+
+    it('POST /api/equipment with duplicate id returns 409', async () => {
+      const { app } = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/equipment',
+        payload: { id: 'R1', type: 'robot', name: 'Duplicate Robot' }
+      });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).error).toMatch(/already exists/i);
+    });
+
+    it('POST /api/equipment for robot without controllerSerialNumber defaults it to id', async () => {
+      const { app } = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/equipment',
+        payload: { id: 'R5', type: 'robot', name: 'Robot 5' }
+      });
+      expect(res.statusCode).toBe(201);
+      const body = JSON.parse(res.body);
+      expect(body.id).toBe('R5');
+      expect(body.controllerSerialNumber).toBe('R5');
+    });
+
+    it('POST /api/equipment with duplicate controllerSerialNumber returns 409', async () => {
+      const { app } = await buildApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/equipment',
+        payload: { id: 'R5', type: 'robot', name: 'Robot 5', controllerSerialNumber: 'R1' }
+      });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).error).toMatch(/Controller serial number 'R1' is already in use/i);
+    });
+
     it('POST /api/barcode/scan with { cellId, barcode } returns 200', async () => {
       const { app } = await buildApp();
       const res = await app.inject({
@@ -2558,26 +2626,40 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       status: 'Completed' as const
     };
 
-    // 1. OPREVLOG row DateTime
-    const opPath = await csvWriter.writeOprevlog(ctrlSN, 'CELL-01', 'EVT_LOCAL_TEST', 'Local timestamp check');
+    // 1. OPREVLOG row: timestamp is now 6 separate columns (Year,Month,Day,Hour,Minute,Second)
+    // The new 98-column format has: title(line0), header(line1), data rows(line2+)
+    const opPath = await csvWriter.writeOprevlog(ctrlSN, 'CELL-01', 'First time program start', 'Local timestamp check');
     const opLines = fs.readFileSync(opPath, 'utf-8').split(/\r?\n/).filter(l => l.trim().length > 0);
-    expect(opLines.length).toBeGreaterThanOrEqual(2);
-    const opRowCols = opLines[1].split(',');
-    const opDateTime = opRowCols[0];
-    expect(opDateTime).toMatch(timeRegex);
-    const opDatePart = opDateTime.split(' ')[0].replace(/-/g, '');
+    expect(opLines.length).toBeGreaterThanOrEqual(3); // title + header + at least one data row
+    // Build a datetime from the 6 timestamp columns in the first data row (opLines[2])
+    const opRowCols = opLines[2].split(',');
+    const year = opRowCols[0].trim();
+    const month = opRowCols[1].trim().padStart(2, '0');
+    const day = opRowCols[2].trim().padStart(2, '0');
+    const hour = opRowCols[3].trim().padStart(2, '0');
+    const min = opRowCols[4].trim().padStart(2, '0');
+    const sec = opRowCols[5].trim().padStart(2, '0');
+    // Verify they look like plausible date/time parts
+    expect(Number(year)).toBeGreaterThanOrEqual(2024);
+    expect(Number(month)).toBeGreaterThanOrEqual(1);
+    expect(Number(day)).toBeGreaterThanOrEqual(1);
+    // Filename date part must match YYYYMMDD derived from these columns
+    const opDatePart = `${year}${month}${day}`;
     expect(path.basename(opPath)).toContain(opDatePart);
+    void hour; void min; void sec;
 
-    // 2. Waveform TIMESTAMP header line
+    // 2. Waveform: new 8-line reference header uses "Log start,YYYY,MM,DD,HH,MM,SS,Log end,..." format
     const beadStart = new Date();
     const wfName = await csvWriter.writeWaveform(ctrlSN, 'CELL-01', 'TM-1400', '1234567890', 'PRG-01', 'SUB-01', dummyBead, beadStart);
     const wfPath = path.join(testOutputDir, ctrlSN, wfName);
     const wfLines = fs.readFileSync(wfPath, 'utf-8').split(/\r?\n/);
-    const wfTimestampLine = wfLines.find(l => l.startsWith('TIMESTAMP='));
-    expect(wfTimestampLine).toBeDefined();
-    const wfTimestamp = wfTimestampLine!.replace('TIMESTAMP=', '');
-    expect(wfTimestamp).toMatch(timeRegex);
-    const wfDatePart = wfTimestamp.split(' ')[0].replace(/-/g, '');
+    // Line 1 is "Log start,YYYY,MM,DD,HH,MM,SS,Log end,YYYY,MM,DD,HH,MM,SS"
+    const logStartLine = wfLines[1];
+    expect(logStartLine).toMatch(/^Log start,\d{4},\d{2},\d{2},\d{2},\d{2},\d{2},Log end,/);
+    // Extract date from Log start for filename check
+    const logParts = logStartLine.split(',');
+    // logParts: ['Log start', 'YYYY', 'MM', 'DD', 'HH', 'MM', 'SS', 'Log end', ...]
+    const wfDatePart = `${logParts[1]}${logParts[2]}${logParts[3]}`;
     expect(path.basename(wfPath)).toContain(wfDatePart);
 
     // 3. WELDEVLOG row DateTime (via OEM 109-column appendRawWeldevlogRow & writeWeldevlog timing)
@@ -2698,6 +2780,742 @@ describe('Welding Shop-Floor Simulator - Acceptance Test Suite', () => {
       const data = JSON.parse(res.body);
       expect(data.ok).toBe(true);
       expect(fs.existsSync(data.filePath)).toBe(true);
+    });
+  });
+
+  // ─── CSV-Filter tests ────────────────────────────────────────────────────────
+  describe('CSV-Filter: working-robot OPREVLOG gate', () => {
+    /** Helper: build a minimal Cell object */
+    function makeFilterCell(overrides: Partial<Cell> & { id: string; name: string }): Cell {
+      return {
+        description: 'CSV filter test cell',
+        status: 'Ready',
+        robots: [],
+        fixtures: [],
+        programs: [],
+        assignments: [],
+        createdAt: new Date().toISOString(),
+        ...overrides,
+      };
+    }
+
+    it('CSV-Filter (a): Robot2 not assigned to any step gets no folder', async () => {
+      const filterDir = path.join(tempRootDir, 'csv-filter-a');
+      const localWriter = new PanasonicCsvWriter(filterDir);
+      const localState = new ShopFloorStateManager();
+      const localEquip = new EquipmentManager();
+      const localEngine = new WeldingSimulationEngine(localState, localEquip, localWriter);
+      localEngine.setSpeedMultiplier(100);
+
+      const cell: Cell = makeFilterCell({
+        id: 'CELL-FA',
+        name: 'Filter A Cell',
+        robots: [
+          {
+            id: 'R1', name: 'Robot 1', controllerSerialNumber: 'SN-FA-R1',
+            model: 'TM-1400', cellId: 'CELL-FA', status: 'Ready', arcOn: false
+          },
+          {
+            id: 'R2', name: 'Robot 2', controllerSerialNumber: 'SN-FA-R2',
+            model: 'TM-1400', cellId: 'CELL-FA', status: 'Ready', arcOn: false
+          },
+        ],
+        fixtures: [
+          {
+            id: 'FIX-FA', name: 'Fixture A', cellId: 'CELL-FA',
+            status: 'Ready', assignedRobotIds: ['R1'], currentBeadIndex: 0,
+            totalBeads: 2, progressPct: 0
+          },
+        ],
+        programs: [
+          {
+            id: 'PRG-FA', name: 'Prog FA', workpieceType: 'Plate',
+            subPrograms: [
+              {
+                id: 'SUB-FA', name: 'Sub FA', description: 'Sub FA', beads: [
+                  { beadNumber: 1, durationSeconds: 0.01, targetCurrent: 200, targetVoltage: 24, travelSpeed: 40, wireFeedRate: 8, gasFlowRate: 15, lengthMm: 50, status: 'Pending' },
+                  { beadNumber: 2, durationSeconds: 0.01, targetCurrent: 200, targetVoltage: 24, travelSpeed: 40, wireFeedRate: 8, gasFlowRate: 15, lengthMm: 50, status: 'Pending' },
+                ]
+              }
+            ]
+          }
+        ],
+        assignments: [{ fixtureId: 'FIX-FA', robotIds: ['R1'], programId: 'PRG-FA' }],
+        operationSequence: [
+          { id: 'SQ-FA', stepNumber: 1, name: 'Step FA', fixtureId: 'FIX-FA', robotIds: ['R1'], programId: 'PRG-FA', status: 'Pending' }
+        ],
+      });
+
+      localState.createCell(cell);
+
+      await localEngine.executeCell('CELL-FA');
+
+      // Robot 1 (working) must have its OPREVLOG folder
+      const r1Dir = path.join(filterDir, 'SN-FA-R1');
+      expect(fs.existsSync(r1Dir)).toBe(true);
+
+      // Its OPREVLOG must contain both START and COMPLETE (new 98-col format event strings)
+      const r1Files = fs.readdirSync(r1Dir).filter(f => f.includes('OPREVLOG'));
+      expect(r1Files.length).toBeGreaterThan(0);
+      const r1Content = fs.readFileSync(path.join(r1Dir, r1Files[0]), 'utf8');
+      expect(r1Content).toContain('First time program start');
+      expect(r1Content).toContain('Program normal termination');
+
+      // Robot 2 (not assigned to any step) must NOT have a folder
+      const r2Dir = path.join(filterDir, 'SN-FA-R2');
+      expect(fs.existsSync(r2Dir)).toBe(false);
+    });
+
+    it('CSV-Filter (b): 2 robots on a fixture with 1 bead: only first robot folder exists', async () => {
+      const filterDir = path.join(tempRootDir, 'csv-filter-b');
+      const localWriter = new PanasonicCsvWriter(filterDir);
+      const localState = new ShopFloorStateManager();
+      const localEquip = new EquipmentManager();
+      const localEngine = new WeldingSimulationEngine(localState, localEquip, localWriter);
+      localEngine.setSpeedMultiplier(100);
+
+      const cell: Cell = makeFilterCell({
+        id: 'CELL-FB',
+        name: 'Filter B Cell',
+        robots: [
+          {
+            id: 'R1', name: 'Robot 1', controllerSerialNumber: 'SN-FB-R1',
+            model: 'TM-1400', cellId: 'CELL-FB', status: 'Ready', arcOn: false
+          },
+          {
+            id: 'R2', name: 'Robot 2', controllerSerialNumber: 'SN-FB-R2',
+            model: 'TM-1400', cellId: 'CELL-FB', status: 'Ready', arcOn: false
+          },
+        ],
+        fixtures: [
+          {
+            id: 'FIX-FB', name: 'Fixture B', cellId: 'CELL-FB',
+            status: 'Ready', assignedRobotIds: ['R1', 'R2'], currentBeadIndex: 0,
+            totalBeads: 1, progressPct: 0
+          },
+        ],
+        programs: [
+          {
+            id: 'PRG-FB', name: 'Prog FB', workpieceType: 'Plate',
+            subPrograms: [
+              {
+                id: 'SUB-FB', name: 'Sub FB', description: 'Sub FB', beads: [
+                  // Only 1 bead → goes to robot[0 % 2] = R1
+                  { beadNumber: 1, durationSeconds: 0.01, targetCurrent: 200, targetVoltage: 24, travelSpeed: 40, wireFeedRate: 8, gasFlowRate: 15, lengthMm: 50, status: 'Pending' },
+                ]
+              }
+            ]
+          }
+        ],
+        assignments: [{ fixtureId: 'FIX-FB', robotIds: ['R1', 'R2'], programId: 'PRG-FB' }],
+        operationSequence: [
+          { id: 'SQ-FB', stepNumber: 1, name: 'Step FB', fixtureId: 'FIX-FB', robotIds: ['R1', 'R2'], programId: 'PRG-FB', status: 'Pending' }
+        ],
+      });
+
+      localState.createCell(cell);
+
+      await localEngine.executeCell('CELL-FB');
+
+      // R1 got bead 0 (0 % 2 === 0) → folder must exist
+      expect(fs.existsSync(path.join(filterDir, 'SN-FB-R1'))).toBe(true);
+      // R2 got no bead (1 bead total, only index 0) → NO folder
+      expect(fs.existsSync(path.join(filterDir, 'SN-FB-R2'))).toBe(false);
+    });
+
+    it('CSV-Filter (c): 2 robots, 4 beads: both folders exist and bead numbers are disjoint in WELDEVLOG', async () => {
+      const filterDir = path.join(tempRootDir, 'csv-filter-c');
+      const localWriter = new PanasonicCsvWriter(filterDir);
+      const localState = new ShopFloorStateManager();
+      const localEquip = new EquipmentManager();
+      const localEngine = new WeldingSimulationEngine(localState, localEquip, localWriter);
+      localEngine.setSpeedMultiplier(100);
+
+      const cell: Cell = makeFilterCell({
+        id: 'CELL-FC',
+        name: 'Filter C Cell',
+        robots: [
+          {
+            id: 'R1', name: 'Robot 1', controllerSerialNumber: 'SN-FC-R1',
+            model: 'TM-1400', cellId: 'CELL-FC', status: 'Ready', arcOn: false
+          },
+          {
+            id: 'R2', name: 'Robot 2', controllerSerialNumber: 'SN-FC-R2',
+            model: 'TM-1400', cellId: 'CELL-FC', status: 'Ready', arcOn: false
+          },
+        ],
+        fixtures: [
+          {
+            id: 'FIX-FC', name: 'Fixture C', cellId: 'CELL-FC',
+            status: 'Ready', assignedRobotIds: ['R1', 'R2'], currentBeadIndex: 0,
+            totalBeads: 4, progressPct: 0
+          },
+        ],
+        programs: [
+          {
+            id: 'PRG-FC', name: 'Prog FC', workpieceType: 'Plate',
+            subPrograms: [
+              {
+                id: 'SUB-FC', name: 'Sub FC', description: 'Sub FC', beads: [
+                  // 4 beads: R1 gets beads 1,3 (i=0,2); R2 gets beads 2,4 (i=1,3)
+                  { beadNumber: 1, durationSeconds: 0.01, targetCurrent: 200, targetVoltage: 24, travelSpeed: 40, wireFeedRate: 8, gasFlowRate: 15, lengthMm: 50, status: 'Pending' },
+                  { beadNumber: 2, durationSeconds: 0.01, targetCurrent: 200, targetVoltage: 24, travelSpeed: 40, wireFeedRate: 8, gasFlowRate: 15, lengthMm: 50, status: 'Pending' },
+                  { beadNumber: 3, durationSeconds: 0.01, targetCurrent: 200, targetVoltage: 24, travelSpeed: 40, wireFeedRate: 8, gasFlowRate: 15, lengthMm: 50, status: 'Pending' },
+                  { beadNumber: 4, durationSeconds: 0.01, targetCurrent: 200, targetVoltage: 24, travelSpeed: 40, wireFeedRate: 8, gasFlowRate: 15, lengthMm: 50, status: 'Pending' },
+                ]
+              }
+            ]
+          }
+        ],
+        assignments: [{ fixtureId: 'FIX-FC', robotIds: ['R1', 'R2'], programId: 'PRG-FC' }],
+        operationSequence: [
+          { id: 'SQ-FC', stepNumber: 1, name: 'Step FC', fixtureId: 'FIX-FC', robotIds: ['R1', 'R2'], programId: 'PRG-FC', status: 'Pending' }
+        ],
+      });
+
+      localState.createCell(cell);
+
+      await localEngine.executeCell('CELL-FC');
+
+      // Both robots had beads → both folders must exist
+      const r1Dir = path.join(filterDir, 'SN-FC-R1');
+      const r2Dir = path.join(filterDir, 'SN-FC-R2');
+      expect(fs.existsSync(r1Dir)).toBe(true);
+      expect(fs.existsSync(r2Dir)).toBe(true);
+
+      /** Extract bead numbers from column index 7 (Weld line ID, 0-based) of WELDEVLOG */
+      function extractBeadNumbers(dir: string): Set<number> {
+        const files = fs.existsSync(dir)
+          ? fs.readdirSync(dir).filter(f => f.includes('WELDEVLOG'))
+          : [];
+        const beads = new Set<number>();
+        for (const f of files) {
+          const lines = fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n/).filter(Boolean);
+          for (let li = 2; li < lines.length; li++) {
+            const cols = lines[li].split(',');
+            const bn = parseInt(cols[7], 10);
+            if (!isNaN(bn)) beads.add(bn);
+          }
+        }
+        return beads;
+      }
+
+      const r1Beads = extractBeadNumbers(r1Dir);
+      const r2Beads = extractBeadNumbers(r2Dir);
+
+      // Each robot must have recorded its 2 beads (1,3 and 2,4)
+      expect(r1Beads.size).toBe(2);
+      expect(r2Beads.size).toBe(2);
+
+      // The two sets must be disjoint (no bead welded by both)
+      const intersection = [...r1Beads].filter(b => r2Beads.has(b));
+      expect(intersection).toHaveLength(0);
+    });
+
+    it('CSV-Filter (d): injectFault on running cell writes EVT_ALARM_FAULT only for working robots', async () => {
+      const filterDir = path.join(tempRootDir, 'csv-filter-d');
+      const localWriter = new PanasonicCsvWriter(filterDir);
+      const localState = new ShopFloorStateManager();
+      const localEquip = new EquipmentManager();
+      const localEngine = new WeldingSimulationEngine(localState, localEquip, localWriter);
+      localEngine.setSpeedMultiplier(10);
+
+      const cell: Cell = makeFilterCell({
+        id: 'CELL-FD',
+        name: 'Filter D Cell',
+        robots: [
+          {
+            id: 'R1', name: 'Robot 1', controllerSerialNumber: 'SN-FD-R1',
+            model: 'TM-1400', cellId: 'CELL-FD', status: 'Ready', arcOn: false
+          },
+          {
+            id: 'R2', name: 'Robot 2', controllerSerialNumber: 'SN-FD-R2',
+            model: 'TM-1400', cellId: 'CELL-FD', status: 'Ready', arcOn: false
+          },
+        ],
+        fixtures: [
+          {
+            id: 'FIX-FD', name: 'Fixture D', cellId: 'CELL-FD',
+            status: 'Ready', assignedRobotIds: ['R1'], currentBeadIndex: 0,
+            totalBeads: 1, progressPct: 0
+          },
+        ],
+        programs: [
+          {
+            id: 'PRG-FD', name: 'Prog FD', workpieceType: 'Plate',
+            subPrograms: [
+              {
+                id: 'SUB-FD', name: 'Sub FD', description: 'Sub FD', beads: [
+                  { beadNumber: 1, durationSeconds: 2, targetCurrent: 200, targetVoltage: 24, travelSpeed: 40, wireFeedRate: 8, gasFlowRate: 15, lengthMm: 50, status: 'Pending' },
+                ]
+              }
+            ]
+          }
+        ],
+        assignments: [{ fixtureId: 'FIX-FD', robotIds: ['R1'], programId: 'PRG-FD' }],
+        operationSequence: [
+          { id: 'SQ-FD', stepNumber: 1, name: 'Step FD', fixtureId: 'FIX-FD', robotIds: ['R1'], programId: 'PRG-FD', status: 'Pending' }
+        ],
+      });
+
+      localState.createCell(cell);
+
+      let faultTriggered = false;
+      await expect(
+        localEngine.executeCell('CELL-FD', {
+          onStep: () => {
+            if (!faultTriggered) {
+              faultTriggered = true;
+              localEngine.injectFault('CELL-FD', 'FIX-FD', 'Test arc loss fault');
+            }
+          }
+        })
+      ).rejects.toThrow('Test arc loss fault');
+
+      // Robot 1 (working) must have its OPREVLOG with START and ALARM_FAULT (new 98-col format)
+      const r1Dir = path.join(filterDir, 'SN-FD-R1');
+      expect(fs.existsSync(r1Dir)).toBe(true);
+      const r1Files = fs.readdirSync(r1Dir).filter(f => f.includes('OPREVLOG'));
+      expect(r1Files.length).toBeGreaterThan(0);
+      const r1Content = fs.readFileSync(path.join(r1Dir, r1Files[0]), 'utf8');
+      expect(r1Content).toContain('First time program start');
+      expect(r1Content).toContain('Program forced termination');
+
+      // Robot 2 (no work) must have no folder and no OPREVLOG file
+      const r2Dir = path.join(filterDir, 'SN-FD-R2');
+      expect(fs.existsSync(r2Dir)).toBe(false);
+    });
+  });
+
+  // ─── New format tests (requirement point 4) ─────────────────────────────────
+
+  it('Format test 1: OPREVLOG data row has exactly 98 columns', async () => {
+    const ctrlSN = 'SN-FMT-TEST-01';
+    const opPath = await csvWriter.writeOprevlog(
+      ctrlSN, 'CELL-01', 'First time program start', 'Format column count check'
+    );
+    const lines = fs.readFileSync(opPath, 'utf-8').split(/\r?\n/).filter(l => l.trim().length > 0);
+    // lines[0] = title, lines[1] = header, lines[2] = first data row
+    expect(lines.length).toBeGreaterThanOrEqual(3);
+    const headerCols = lines[1].split(',');
+    expect(headerCols.length).toBe(98);
+    const dataCols = lines[2].split(',');
+    expect(dataCols.length).toBe(98);
+  });
+
+  it('Format test 2: Waveform has 8-line header and 13-column sample rows', async () => {
+    const ctrlSN = 'SN-FMT-WF-01';
+    const bead = {
+      beadNumber: 1, targetCurrent: 200, targetVoltage: 24, travelSpeed: 45,
+      wireFeedRate: 8.5, gasFlowRate: 15, durationSeconds: 0.3, lengthMm: 50,
+      status: 'Completed' as const
+    };
+    const beadStart = new Date(Date.now() - 500);
+    const beadEnd = new Date();
+    const wfName = await csvWriter.writeWaveform(
+      ctrlSN, 'CELL-01', 'TM-1400', '2510', 'PRG-01', 'SUB-01', bead, beadStart, beadEnd
+    );
+    const wfPath = path.join(testOutputDir, ctrlSN, wfName);
+    const lines = fs.readFileSync(wfPath, 'utf-8').split(/\r?\n/).filter(l => l.trim().length > 0);
+    // 8 header lines + at least 1 data row
+    expect(lines.length).toBeGreaterThanOrEqual(9);
+    // Check exact header structure
+    expect(lines[0]).toContain('Panasonic Weld Waveform,2,Controller S/N');
+    expect(lines[1]).toMatch(/^Log start,\d{4},\d{2},\d{2},\d{2},\d{2},\d{2},Log end,/);
+    expect(lines[2]).toBe('Sampling [ms],100');
+    expect(lines[3]).toMatch(/^None,,None,,/);
+    expect(lines[4]).toContain('Arc monitor number 1');
+    expect(lines[5]).toContain('Work S/N');
+    expect(lines[6]).toContain('Weld char. No.');
+    expect(lines[7]).toBe('Program,Position,Weld error,Command current [A],Command voltage [V],Weld speed [m/min],Current output [A],Voltage output [V],Short count,Instant arc-lack time [ms],Motor current [A],Wire speed [m/min],Pulse frequency [Hz]');
+    // All data rows must have 13 columns
+    for (let i = 8; i < lines.length; i++) {
+      expect(lines[i].split(',').length).toBe(13);
+    }
+  });
+
+  it('Format test 3: Work S/N increments per run and survives recreating the writer', async () => {
+    const snDir = path.join(tempRootDir, 'work-sn-persist');
+    const ctrlSN = 'SN-WSN-TEST';
+
+    // First writer: get initial SN, run a job, increment
+    const writer1 = new PanasonicCsvWriter(snDir);
+    const initial = writer1.getCurrentWorkSN(ctrlSN);
+    expect(initial).toBeGreaterThanOrEqual(2510);
+    writer1.incrementWorkSN(ctrlSN);
+    const afterFirst = writer1.getCurrentWorkSN(ctrlSN);
+    expect(afterFirst).toBe(initial + 1);
+
+    // Second writer (new instance, same dir): must read persisted state
+    const writer2 = new PanasonicCsvWriter(snDir);
+    expect(writer2.getCurrentWorkSN(ctrlSN)).toBe(initial + 1);
+
+    // Increment again on writer2
+    writer2.incrementWorkSN(ctrlSN);
+    const writer3 = new PanasonicCsvWriter(snDir);
+    expect(writer3.getCurrentWorkSN(ctrlSN)).toBe(initial + 2);
+  });
+
+  it('Format test 4: Operator stop writes "Program forced termination" in OPREVLOG', async () => {
+    const ctrlSN = 'SN-FMT-STOP-01';
+    await csvWriter.writeOprevlog(ctrlSN, 'CELL-01', 'Program forced termination', 'Operator stop', '', {
+      error: 'OPERATOR_STOP'
+    });
+    const dirFiles = fs.readdirSync(path.join(testOutputDir, ctrlSN));
+    const opFile = dirFiles.find(f => f.includes('OPREVLOG'));
+    expect(opFile).toBeDefined();
+    const content = fs.readFileSync(path.join(testOutputDir, ctrlSN, opFile!), 'utf-8');
+    expect(content).toContain('Program forced termination');
+    expect(content).toContain('OPERATOR_STOP');
+  });
+
+  it('Format test 5: A stopped run still logs both start and forced termination rows', async () => {
+    const filterDir = path.join(tempRootDir, 'fmt-stop-run');
+    const localWriter = new PanasonicCsvWriter(filterDir);
+    const localState = new ShopFloorStateManager();
+    const localEquip = new EquipmentManager();
+    const localEngine = new WeldingSimulationEngine(localState, localEquip, localWriter);
+    localEngine.setSpeedMultiplier(10);
+
+    const cell: Cell = {
+      id: 'CELL-FMT5',
+      name: 'Format Test 5',
+      description: 'Stopped run log check',
+      status: 'Ready',
+      robots: [{ id: 'R1', name: 'Robot 1', controllerSerialNumber: 'SN-FMT5-R1', model: 'TM-1400', cellId: 'CELL-FMT5', status: 'Ready', arcOn: false }],
+      fixtures: [{ id: 'FIX-FMT5', name: 'Fix FMT5', cellId: 'CELL-FMT5', status: 'Ready', assignedRobotIds: ['R1'], currentBeadIndex: 0, totalBeads: 1, progressPct: 0 }],
+      programs: [{
+        id: 'PRG-FMT5', name: 'Prog FMT5', workpieceType: 'Plate',
+        subPrograms: [{
+          id: 'SUB-FMT5', name: 'Sub FMT5', description: '', beads: [
+            { beadNumber: 1, durationSeconds: 2, targetCurrent: 200, targetVoltage: 24, travelSpeed: 40, wireFeedRate: 8, gasFlowRate: 15, lengthMm: 50, status: 'Pending' }
+          ]
+        }]
+      }],
+      assignments: [{ fixtureId: 'FIX-FMT5', robotIds: ['R1'], programId: 'PRG-FMT5' }],
+      operationSequence: [{ id: 'SQ-FMT5', stepNumber: 1, name: 'Step FMT5', fixtureId: 'FIX-FMT5', robotIds: ['R1'], programId: 'PRG-FMT5', status: 'Pending' }],
+      createdAt: new Date().toISOString()
+    };
+
+    localState.createCell(cell);
+
+    let injected = false;
+    await expect(
+      localEngine.executeCell('CELL-FMT5', {
+        onStep: () => {
+          if (!injected) {
+            injected = true;
+            localEngine.injectFault('CELL-FMT5', 'FIX-FMT5', 'Simulated stop');
+          }
+        }
+      })
+    ).rejects.toThrow('Simulated stop');
+
+    const r1Dir = path.join(filterDir, 'SN-FMT5-R1');
+    expect(fs.existsSync(r1Dir)).toBe(true);
+    const opFiles = fs.readdirSync(r1Dir).filter(f => f.includes('OPREVLOG'));
+    expect(opFiles.length).toBeGreaterThan(0);
+    const content = fs.readFileSync(path.join(r1Dir, opFiles[0]), 'utf-8');
+    // Must have start event AND forced termination (stop)
+    expect(content).toContain('First time program start');
+    expect(content).toContain('Program forced termination');
+  });
+
+  describe('POST /api/csv-output/save-file and POST /api/work-sn/:controllerSN/next', () => {
+    it('accepts valid OPREVLOG and waveform files, writes to controller folder, and appends OPREVLOG rows', async () => {
+      const Fastify = (await import('fastify')).default;
+      const { csvRoutes } = await import('../routes/csv.js');
+      const localDir = path.join(tempRootDir, 'save-file-valid');
+      const localWriter = new PanasonicCsvWriter(localDir);
+      const app = Fastify();
+      await app.register(csvRoutes, { csvWriter: localWriter, stateManager });
+
+      const ctrlSN = 'R1';
+      const opFileName = '20261127OPREVLOG00.csv';
+      const opTitle = `Panasonic Operation Event Log,2,Controller S/N,${ctrlSN}`;
+      const opHeader = 'Year(log timing),Month(log timing),Day(log timing),Hour(log timing),Minute(log timing),Second(log timing),Work S/N,Log event';
+      const opRow1 = '2026,11,27,14,0,0,2510,First time program start';
+      const opRow2 = '2026,11,27,14,0,4,2510,Program normal termination';
+
+      const res1 = await app.inject({
+        method: 'POST',
+        url: '/api/csv-output/save-file',
+        payload: {
+          controllerSN: ctrlSN,
+          fileName: opFileName,
+          cellId: 'CELL-01',
+          content: `${opTitle}\r\n${opHeader}\r\n${opRow1}\r\n`
+        }
+      });
+      expect(res1.statusCode).toBe(200);
+      const opPath = path.join(localDir, ctrlSN, opFileName);
+      expect(fs.existsSync(opPath)).toBe(true);
+
+      // Second save appends only the row (title line appears once)
+      const res2 = await app.inject({
+        method: 'POST',
+        url: '/api/csv-output/save-file',
+        payload: {
+          controllerSN: ctrlSN,
+          fileName: opFileName,
+          cellId: 'CELL-01',
+          content: `${opTitle}\r\n${opHeader}\r\n${opRow2}\r\n`
+        }
+      });
+      expect(res2.statusCode).toBe(200);
+      const opLines = fs.readFileSync(opPath, 'utf-8').split(/\r?\n/).filter(Boolean);
+      expect(opLines.filter(l => l.startsWith('Panasonic Operation Event Log')).length).toBe(1);
+      expect(opLines.length).toBe(4); // title + 98-col header + 2 rows
+
+      // Waveform file
+      const wfFileName = 'W00000025100000020261127140000.csv';
+      const wfContent = [
+        `Panasonic Weld Waveform,2,Controller S/N,${ctrlSN}`,
+        'Log start,2026,11,27,14,00,00,Log end,2026,11,27,14,00,02',
+        'Sampling [ms],100',
+        'None,,None,,None,,None,,None,',
+        'Arc monitor number 1, ,Deviation items 1, ,Deviation limit 1, ,Monitor output 1, ,Arc monitor number 2, ,Deviation items 2, ,Deviation limit 2, ,Monitor output 2, ,Arc monitor time [s],3.0',
+        'Work S/N,2510,Weld line ID,1,User ID,robot,Cooperative mode,N/A',
+        'Weld char. No.,1,AC/DC,DC,Tip,STD,Material,Steel,Weld method,SP-MAG2(80:20),Pulse,Invalid,Start Control,STD,Wire diameter,1.0mm,Extension,15mm,Version,000,Special weld method,None',
+        'Program,Position,Weld error,Command current [A],Command voltage [V],Weld speed [m/min],Current output [A],Voltage output [V],Short count,Instant arc-lack time [ms],Motor current [A],Wire speed [m/min],Pulse frequency [Hz]',
+        'SUB_1,P005,,225,24.8,0.75,225,25.0,3,0.0,0.31,7.80,0'
+      ].join('\r\n') + '\r\n';
+
+      const resWf = await app.inject({
+        method: 'POST',
+        url: '/api/csv-output/save-file',
+        payload: {
+          controllerSN: ctrlSN,
+          fileName: wfFileName,
+          cellId: 'CELL-01',
+          content: wfContent
+        }
+      });
+      expect(resWf.statusCode).toBe(200);
+      const wfPath = path.join(localDir, ctrlSN, wfFileName);
+      expect(fs.existsSync(wfPath)).toBe(true);
+
+      // Registered in metadata for CSV Outputs and Traceability
+      const meta = localWriter.getAllMetadata();
+      expect(meta.some(m => m.fileName === opFileName && m.controllerSN === ctrlSN && m.fileType === 'OPREVLOG')).toBe(true);
+      expect(meta.some(m => m.fileName === wfFileName && m.controllerSN === ctrlSN && m.fileType === 'WAVEFORM')).toBe(true);
+
+      await app.close();
+    });
+
+    it('rejects bad fileName, bad controllerSN, and ../../x.csv with 400', async () => {
+      const Fastify = (await import('fastify')).default;
+      const { csvRoutes } = await import('../routes/csv.js');
+      const app = Fastify();
+      await app.register(csvRoutes, { csvWriter, stateManager });
+
+      const badFile = await app.inject({
+        method: 'POST',
+        url: '/api/csv-output/save-file',
+        payload: { controllerSN: 'R1', fileName: 'random.csv', content: 'a,b,c' }
+      });
+      expect(badFile.statusCode).toBe(400);
+
+      const traversalFile = await app.inject({
+        method: 'POST',
+        url: '/api/csv-output/save-file',
+        payload: { controllerSN: 'R1', fileName: '../../x.csv', content: 'a,b,c' }
+      });
+      expect(traversalFile.statusCode).toBe(400);
+
+      const badCtrl = await app.inject({
+        method: 'POST',
+        url: '/api/csv-output/save-file',
+        payload: { controllerSN: '../evil', fileName: '20261127OPREVLOG00.csv', content: 'a,b,c' }
+      });
+      expect(badCtrl.statusCode).toBe(400);
+
+      await app.close();
+    });
+
+    it('work-sn route returns different numbers on consecutive calls and persists across store recreation', async () => {
+      const Fastify = (await import('fastify')).default;
+      const { csvRoutes } = await import('../routes/csv.js');
+      const snDir = path.join(tempRootDir, 'work-sn-route');
+
+      const writer1 = new PanasonicCsvWriter(snDir);
+      const app1 = Fastify();
+      await app1.register(csvRoutes, { csvWriter: writer1, stateManager });
+
+      const r1 = await app1.inject({ method: 'POST', url: '/api/work-sn/R1/next' });
+      expect(r1.statusCode).toBe(200);
+      const sn1 = JSON.parse(r1.body).workSN;
+      expect(sn1).toBe(2510);
+
+      const r2 = await app1.inject({ method: 'POST', url: '/api/work-sn/R1/next' });
+      expect(r2.statusCode).toBe(200);
+      const sn2 = JSON.parse(r2.body).workSN;
+      expect(sn2).toBe(2511);
+      expect(sn2).not.toBe(sn1);
+      await app1.close();
+
+      // Re-create the store and verify persistence
+      const writer2 = new PanasonicCsvWriter(snDir);
+      const app2 = Fastify();
+      await app2.register(csvRoutes, { csvWriter: writer2, stateManager });
+
+      const r3 = await app2.inject({ method: 'POST', url: '/api/work-sn/R1/next' });
+      expect(r3.statusCode).toBe(200);
+      const sn3 = JSON.parse(r3.body).workSN;
+      expect(sn3).toBe(2512);
+      await app2.close();
+    });
+
+    it('WELDEVLOG weld speed [m/min] equals Waveform weld speed [m/min] for the same bead', async () => {
+      const speedDir = path.join(tempRootDir, 'weld-speed-sync');
+      const localWriter = new PanasonicCsvWriter(speedDir);
+      const ctrlSN = 'R1';
+
+      for (const travelSpeed of [42, 420]) {
+        const bead = {
+          beadNumber: 1,
+          targetCurrent: 210,
+          targetVoltage: 24.0,
+          travelSpeed,
+          wireFeedRate: 7.8,
+          gasFlowRate: 15.0,
+          durationSeconds: 0.4,
+          lengthMm: 50,
+          status: 'Completed' as const,
+        };
+        const start = new Date(Date.now() - 400);
+        const end = new Date();
+        const welPath = await localWriter.writeWeldevlog(ctrlSN, 'CELL-01', '2510', 'PRG-01', 'SUB-01', bead);
+        const wfName = await localWriter.writeWaveform(ctrlSN, 'CELL-01', 'TM-1400', '2510', 'PRG-01', 'SUB-01', bead, start, end);
+
+        const welLines = fs.readFileSync(welPath, 'utf-8').split(/\r?\n/).filter(Boolean);
+        const welHeaderCols = welLines[1].split(',');
+        const welSpeedIdx = welHeaderCols.indexOf('Weld speed [m/min]');
+        expect(welSpeedIdx).toBeGreaterThan(-1);
+        const lastWelRow = welLines[welLines.length - 1].split(',');
+        const welSpeedVal = lastWelRow[welSpeedIdx];
+
+        const wfLines = fs.readFileSync(path.join(speedDir, ctrlSN, wfName), 'utf-8').split(/\r?\n/).filter(Boolean);
+        const wfHeaderCols = wfLines[7].split(',');
+        const wfSpeedIdx = wfHeaderCols.indexOf('Weld speed [m/min]');
+        expect(wfSpeedIdx).toBeGreaterThan(-1);
+
+        expect(welSpeedVal).toBe('0.42');
+        for (let i = 8; i < wfLines.length; i++) {
+          expect(wfLines[i].split(',')[wfSpeedIdx]).toBe(welSpeedVal);
+        }
+      }
+    });
+
+    it('Work S/N safeguard: missing state/work-sn.json scans existing folder and starts at highest + 1 (2514 -> 2515)', async () => {
+      const guardDir = path.join(tempRootDir, 'work-sn-guard-2514');
+      const ctrlDir = path.join(guardDir, 'R1');
+      fs.mkdirSync(ctrlDir, { recursive: true });
+
+      // Weld log with Work S/N 2512
+      fs.writeFileSync(
+        path.join(ctrlDir, '20261127WELDEVLOG00.csv'),
+        [
+          'Panasonic Weld Event Log,2,Controller S/N,R1',
+          'Year(log timing),Month(log timing),Day(log timing),Hour(log timing),Minute(log timing),Second(log timing),Work S/N,Weld line ID',
+          '2026,11,27,15,0,0,2512,1'
+        ].join('\r\n') + '\r\n',
+        'utf-8'
+      );
+
+      // Event log with Work S/N 2513
+      fs.writeFileSync(
+        path.join(ctrlDir, '20261127OPREVLOG00.csv'),
+        [
+          'Panasonic Operation Event Log,2,Controller S/N,R1',
+          'Year(log timing),Month(log timing),Day(log timing),Hour(log timing),Minute(log timing),Second(log timing),Work S/N,Event',
+          '2026,11,27,15,1,0,2513,First time program start'
+        ].join('\r\n') + '\r\n',
+        'utf-8'
+      );
+
+      // Waveform filename with Work S/N 2514
+      fs.writeFileSync(
+        path.join(ctrlDir, 'W00000025140000020261127150200.csv'),
+        'header\r\n',
+        'utf-8'
+      );
+
+      // No state/work-sn.json exists
+      const localWriter = new PanasonicCsvWriter(guardDir);
+      expect(localWriter.getCurrentWorkSN('R1')).toBe(2515);
+      expect(localWriter.allocateNextWorkSN('R1')).toBe(2515);
+      expect(localWriter.allocateNextWorkSN('R1')).toBe(2516);
+    });
+
+    it('Work S/N safeguard: empty or missing folder starts at 2510', async () => {
+      const guardDir = path.join(tempRootDir, 'work-sn-guard-empty');
+      fs.mkdirSync(path.join(guardDir, 'R2'), { recursive: true });
+
+      const localWriter = new PanasonicCsvWriter(guardDir);
+      expect(localWriter.getCurrentWorkSN('R2')).toBe(2510);
+      expect(localWriter.getCurrentWorkSN('R_MISSING')).toBe(2510);
+      expect(localWriter.allocateNextWorkSN('R2')).toBe(2510);
+    });
+
+    it('Work S/N safeguard: ignores old W-style (W762859119) and 101 values', async () => {
+      const guardDir = path.join(tempRootDir, 'work-sn-guard-legacy');
+      const ctrlDir = path.join(guardDir, 'R3');
+      fs.mkdirSync(ctrlDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(ctrlDir, '20261127WELDEVLOG00.csv'),
+        [
+          'Panasonic Weld Event Log,2,Controller S/N,R3',
+          'Year(log timing),Month(log timing),Day(log timing),Hour(log timing),Minute(log timing),Second(log timing),Work S/N,Weld line ID',
+          '2026,11,27,10,0,0,W762859119,1',
+          '2026,11,27,10,5,0,101,1'
+        ].join('\r\n') + '\r\n',
+        'utf-8'
+      );
+      fs.writeFileSync(
+        path.join(ctrlDir, '20261127OPREVLOG00.csv'),
+        [
+          'Panasonic Operation Event Log,2,Controller S/N,R3',
+          'Year(log timing),Month(log timing),Day(log timing),Hour(log timing),Minute(log timing),Second(log timing),Work S/N,Event',
+          '2026,11,27,10,5,0,101,Program normal termination'
+        ].join('\r\n') + '\r\n',
+        'utf-8'
+      );
+      fs.writeFileSync(
+        path.join(ctrlDir, 'W00000001010000020261127100500.csv'),
+        'header\r\n',
+        'utf-8'
+      );
+
+      const localWriter = new PanasonicCsvWriter(guardDir);
+      expect(localWriter.getCurrentWorkSN('R3')).toBe(2510);
+      expect(localWriter.allocateNextWorkSN('R3')).toBe(2510);
+    });
+
+    it('Work S/N safeguard: ignores old clock-based waveform values > 999999 (e.g. W0762859119...)', async () => {
+      const guardDir = path.join(tempRootDir, 'work-sn-guard-clock');
+      const ctrlDir = path.join(guardDir, 'R4');
+      fs.mkdirSync(ctrlDir, { recursive: true });
+
+      // Old clock-based waveform filename (0762859119 > 999999)
+      fs.writeFileSync(
+        path.join(ctrlDir, 'W07628591190000020261127123059.csv'),
+        'header\r\n',
+        'utf-8'
+      );
+
+      const localWriter = new PanasonicCsvWriter(guardDir);
+      expect(localWriter.getCurrentWorkSN('R4')).toBe(2510);
+
+      // Alongside a valid 2514 waveform, it must ignore 0762859119 and return 2515
+      fs.writeFileSync(
+        path.join(ctrlDir, 'W00000025140000020261127123500.csv'),
+        'header\r\n',
+        'utf-8'
+      );
+      expect(localWriter.getCurrentWorkSN('R4')).toBe(2515);
+      expect(localWriter.allocateNextWorkSN('R4')).toBe(2515);
     });
   });
 });

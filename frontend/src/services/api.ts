@@ -16,199 +16,162 @@ const API_BASE = typeof window !== 'undefined' && window.location.port === '5173
   ? `http://${window.location.hostname || '127.0.0.1'}:3001/api`
   : '/api';
 
+async function request<T>(url: string, options?: RequestInit, returnNullOn404 = false): Promise<T> {
+  const res = await fetch(url, options);
+  if (returnNullOn404 && res.status === 404) {
+    return null as T;
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `Request failed (${res.status})`);
+  }
+  return res.json();
+}
+
 export const api = {
   // Cells
   async getCells(): Promise<Cell[]> {
-    const res = await fetch(`${API_BASE}/cells`);
-    return res.json();
+    return request<Cell[]>(`${API_BASE}/cells`);
   },
 
   async getCell(cellId: string): Promise<Cell> {
-    const res = await fetch(`${API_BASE}/cells/${cellId}`);
-    return res.json();
+    return request<Cell>(`${API_BASE}/cells/${cellId}`);
   },
 
   async createCell(cell: Partial<Cell>): Promise<Cell> {
-    const res = await fetch(`${API_BASE}/cells`, {
+    return request<Cell>(`${API_BASE}/cells`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(cell)
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to create cell');
-    }
-    return res.json();
   },
 
   async updateCell(cellId: string, updates: Partial<Cell>): Promise<Cell> {
-    const res = await fetch(`${API_BASE}/cells/${cellId}`, {
+    return request<Cell>(`${API_BASE}/cells/${cellId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updates)
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to update cell');
-    }
-    return res.json();
   },
 
   async updateCellSequence(cellId: string, sequence: OperationStep[]): Promise<Cell> {
-    const res = await fetch(`${API_BASE}/cells/${cellId}/sequence`, {
+    return request<Cell>(`${API_BASE}/cells/${cellId}/sequence`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sequence })
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to update operation sequence');
-    }
-    return res.json();
   },
 
   async validateCellSequence(cellId: string): Promise<{ valid: boolean; errors: string[] }> {
-    const res = await fetch(`${API_BASE}/cells/${cellId}/validate-sequence`, {
+    return request<{ valid: boolean; errors: string[] }>(`${API_BASE}/cells/${cellId}/validate-sequence`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({})
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to validate operation sequence');
-    }
-    return res.json();
   },
 
   async deleteCell(cellId: string): Promise<{ success: boolean; message: string }> {
-    const res = await fetch(`${API_BASE}/cells/${cellId}`, {
+    return request<{ success: boolean; message: string }>(`${API_BASE}/cells/${cellId}`, {
       method: 'DELETE'
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to delete cell');
-    }
-    return res.json();
   },
 
   async startManualWeld(cellId: string, fixtureId?: string): Promise<{ success: boolean; message: string }> {
-    const res = await fetch(`${API_BASE}/cells/${cellId}/manual-start`, {
+    return request<{ success: boolean; message: string }>(`${API_BASE}/cells/${cellId}/manual-start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fixtureId })
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to start manual weld');
-    }
-    return res.json();
   },
 
   async stopCell(cellId: string): Promise<{ success: boolean; message: string }> {
-    const res = await fetch(`${API_BASE}/cells/${cellId}/stop`, { method: 'POST' });
-    return res.json();
+    return request<{ success: boolean; message: string }>(`${API_BASE}/cells/${cellId}/stop`, {
+      method: 'POST'
+    });
   },
 
   async injectFault(cellId: string, fixtureId?: string, reason?: string): Promise<{ success: boolean; message: string }> {
-    const res = await fetch(`${API_BASE}/cells/${cellId}/fault`, {
+    return request<{ success: boolean; message: string }>(`${API_BASE}/cells/${cellId}/fault`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fixtureId, reason })
     });
-    return res.json();
+  },
+
+  async clearFault(cellId: string): Promise<{ success: boolean; message: string }> {
+    return request<{ success: boolean; message: string }>(`${API_BASE}/cells/${cellId}/clear-fault`, {
+      method: 'POST'
+    });
   },
 
   // Equipment
   async getEquipment(): Promise<EquipmentRegistryItem[]> {
-    const res = await fetch(`${API_BASE}/equipment`);
-    return res.json();
+    return request<EquipmentRegistryItem[]>(`${API_BASE}/equipment`);
   },
 
   async getEquipmentAvailability(): Promise<any> {
-    const res = await fetch(`${API_BASE}/equipment/availability`);
-    return res.json();
+    return request<any>(`${API_BASE}/equipment/availability`);
   },
 
   async registerEquipment(item: EquipmentRegistryItem): Promise<EquipmentRegistryItem> {
-    const res = await fetch(`${API_BASE}/equipment`, {
+    return request<EquipmentRegistryItem>(`${API_BASE}/equipment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(item)
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to register equipment');
-    }
-    return res.json();
   },
 
   // Production Queue
   async getQueue(): Promise<ProductionQueue> {
-    const res = await fetch(`${API_BASE}/production/queues`);
-    return res.json();
+    return request<ProductionQueue>(`${API_BASE}/production/queues`);
   },
 
   async addCellToQueue(cellId: string): Promise<ProductionQueue> {
-    const res = await fetch(`${API_BASE}/production/queues/add-cell`, {
+    return request<ProductionQueue>(`${API_BASE}/production/queues/add-cell`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ cellId })
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to add cell to queue');
-    }
-    return res.json();
   },
 
   async reorderQueue(orderedItemIds: string[]): Promise<ProductionQueue> {
-    const res = await fetch(`${API_BASE}/production/queues/reorder`, {
+    return request<ProductionQueue>(`${API_BASE}/production/queues/reorder`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ orderedItemIds })
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to reorder queue');
-    }
-    return res.json();
   },
 
   async startQueue(): Promise<ProductionQueue> {
-    const res = await fetch(`${API_BASE}/production/queues/start`, { method: 'POST' });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to start queue');
-    }
-    return res.json();
+    return request<ProductionQueue>(`${API_BASE}/production/queues/start`, {
+      method: 'POST'
+    });
   },
 
   async pauseQueue(): Promise<ProductionQueue> {
-    const res = await fetch(`${API_BASE}/production/queues/pause`, { method: 'POST' });
-    return res.json();
+    return request<ProductionQueue>(`${API_BASE}/production/queues/pause`, {
+      method: 'POST'
+    });
   },
 
   async resumeQueue(): Promise<ProductionQueue> {
-    const res = await fetch(`${API_BASE}/production/queues/resume`, { method: 'POST' });
-    return res.json();
+    return request<ProductionQueue>(`${API_BASE}/production/queues/resume`, {
+      method: 'POST'
+    });
   },
 
   async stopQueue(): Promise<ProductionQueue> {
-    const res = await fetch(`${API_BASE}/production/queues/stop`, { method: 'POST' });
-    return res.json();
+    return request<ProductionQueue>(`${API_BASE}/production/queues/stop`, {
+      method: 'POST'
+    });
   },
 
   async retryCell(cellId: string): Promise<ProductionQueue> {
-    const res = await fetch(`${API_BASE}/production/queues/retry`, {
+    return request<ProductionQueue>(`${API_BASE}/production/queues/retry`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ cellId })
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to retry cell');
-    }
-    return res.json();
   },
 
   // CSV
@@ -216,141 +179,99 @@ export const api = {
     const query = new URLSearchParams();
     if (cellId) query.set('cellId', cellId);
     if (controllerSN) query.set('controllerSN', controllerSN);
-    const res = await fetch(`${API_BASE}/csv-output?${query.toString()}`);
-    return res.json();
+    return request<CsvFileMetadata[]>(`${API_BASE}/csv-output?${query.toString()}`);
   },
 
   async getCsvFileContent(path: string): Promise<{ content: string }> {
-    const res = await fetch(`${API_BASE}/csv-output/content?path=${encodeURIComponent(path)}`);
-    return res.json();
+    return request<{ content: string }>(`${API_BASE}/csv-output/content?path=${encodeURIComponent(path)}`);
   },
 
   // Barcode
   async scanBarcode(cellId: string, barcode: string): Promise<BarcodeScanRecord> {
-    const res = await fetch(`${API_BASE}/barcode/scan`, {
+    return request<BarcodeScanRecord>(`${API_BASE}/barcode/scan`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ cellId, barcode })
     });
-    return res.json();
   },
 
   async getBarcodeHistory(): Promise<BarcodeScanRecord[]> {
-    const res = await fetch(`${API_BASE}/barcode/history`);
-    return res.json();
+    return request<BarcodeScanRecord[]>(`${API_BASE}/barcode/history`);
   },
 
   // Traceability & History
   async getProductionHistory(): Promise<ProductionHistoryRecord[]> {
-    const res = await fetch(`${API_BASE}/production/history`);
-    return res.json();
+    return request<ProductionHistoryRecord[]>(`${API_BASE}/production/history`);
   },
 
   async getEvents(): Promise<EventLog[]> {
-    const res = await fetch(`${API_BASE}/events`);
-    return res.json();
+    return request<EventLog[]>(`${API_BASE}/events`);
   },
 
   async getTraceability(workSN: string): Promise<any> {
-    const res = await fetch(`${API_BASE}/traceability/${workSN}`);
-    return res.json();
+    return request<any>(`${API_BASE}/traceability/${workSN}`, undefined, true);
   },
 
   // Part Routing
   async getRoutes(): Promise<ProductionRoute[]> {
-    const res = await fetch(`${API_BASE}/routing`);
-    return res.json();
+    return request<ProductionRoute[]>(`${API_BASE}/routing`);
   },
 
   async getRoute(routeId: string): Promise<ProductionRoute> {
-    const res = await fetch(`${API_BASE}/routing/${routeId}`);
-    return res.json();
+    return request<ProductionRoute>(`${API_BASE}/routing/${routeId}`);
   },
 
   async createRoute(route: Partial<ProductionRoute>): Promise<ProductionRoute> {
-    const res = await fetch(`${API_BASE}/routing`, {
+    return request<ProductionRoute>(`${API_BASE}/routing`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(route)
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to create route');
-    }
-    return res.json();
   },
 
   async updateRoute(routeId: string, updates: Partial<ProductionRoute>): Promise<ProductionRoute> {
-    const res = await fetch(`${API_BASE}/routing/${routeId}`, {
+    return request<ProductionRoute>(`${API_BASE}/routing/${routeId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updates)
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to update route');
-    }
-    return res.json();
   },
 
   async deleteRoute(routeId: string): Promise<{ success: boolean; message: string }> {
-    const res = await fetch(`${API_BASE}/routing/${routeId}`, {
+    return request<{ success: boolean; message: string }>(`${API_BASE}/routing/${routeId}`, {
       method: 'DELETE'
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to delete route');
-    }
-    return res.json();
   },
 
   async getRoutedWorkpieces(): Promise<WorkpieceRoutingState[]> {
-    const res = await fetch(`${API_BASE}/routing/workpieces`);
-    return res.json();
+    return request<WorkpieceRoutingState[]>(`${API_BASE}/routing/workpieces`);
   },
 
   async getWorkpieceRouting(workpieceId: string): Promise<WorkpieceRoutingState> {
-    const res = await fetch(`${API_BASE}/routing/workpieces/${workpieceId}`);
-    return res.json();
+    return request<WorkpieceRoutingState>(`${API_BASE}/routing/workpieces/${workpieceId}`);
   },
 
   async assignWorkpieceRoute(workpieceId: string, routeId: string): Promise<WorkpieceRoutingState> {
-    const res = await fetch(`${API_BASE}/routing/workpieces/assign`, {
+    return request<WorkpieceRoutingState>(`${API_BASE}/routing/workpieces/assign`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ workpieceId, routeId })
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to assign workpiece to route');
-    }
-    return res.json();
   },
 
   async transferWorkpiece(workpieceId: string): Promise<{ success: boolean; workpiece: WorkpieceRoutingState }> {
-    const res = await fetch(`${API_BASE}/routing/workpieces/${workpieceId}/transfer`, {
+    return request<{ success: boolean; workpiece: WorkpieceRoutingState }>(`${API_BASE}/routing/workpieces/${workpieceId}/transfer`, {
       method: 'POST'
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to transfer workpiece');
-    }
-    return res.json();
   },
 
   async clearWorkpieceFault(workpieceId: string): Promise<{ success: boolean; workpiece: WorkpieceRoutingState }> {
-    const res = await fetch(`${API_BASE}/routing/workpieces/${workpieceId}/clear-fault`, {
+    return request<{ success: boolean; workpiece: WorkpieceRoutingState }>(`${API_BASE}/routing/workpieces/${workpieceId}/clear-fault`, {
       method: 'POST'
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to clear workpiece fault');
-    }
-    return res.json();
   },
 
   async getRoutingHistory(): Promise<RoutingTransferRecord[]> {
-    const res = await fetch(`${API_BASE}/routing/history`);
-    return res.json();
+    return request<RoutingTransferRecord[]>(`${API_BASE}/routing/history`);
   }
 };

@@ -163,11 +163,21 @@ export const ShopFloorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                         ? { ...f, progressPct: msg.payload.stepProgressPct }
                         : f
                     ),
-                    robots: c.robots.map((r) => ({
-                      ...r,
-                      arcOn: true,
-                      liveTelemetry: msg.payload.telemetry || r.liveTelemetry
-                    }))
+                    robots: c.robots.map((r) => {
+                      if (msg.payload.robotId) {
+                        const isTarget = r.id === msg.payload.robotId;
+                        return {
+                          ...r,
+                          arcOn: isTarget,
+                          liveTelemetry: isTarget ? (msg.payload.telemetry || r.liveTelemetry) : undefined
+                        };
+                      }
+                      return {
+                        ...r,
+                        arcOn: true,
+                        liveTelemetry: msg.payload.telemetry || r.liveTelemetry
+                      };
+                    })
                   };
                 })
               );
@@ -206,6 +216,7 @@ export const ShopFloorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               break;
 
             case 'FAULT_INJECTED':
+            case 'FAULT_CLEARED':
               refreshAll();
               break;
 

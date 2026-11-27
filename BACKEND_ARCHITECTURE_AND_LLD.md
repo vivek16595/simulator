@@ -120,11 +120,13 @@ Har cell run ke baad backend exact Panasonic byte format me files disk par save 
 - Directory: `<backendDir>/data/csv-output/<ControllerSerialNumber>/` (overridable via `CSV_OUTPUT_DIR` environment variable)
 - Files generated:
   1. **Daily WELDEVLOG (`YYYYMMDDWELDEVLOG00.csv`)**: Exact 109-column OEM append log containing per-weld timing, arc monitor parameters, wire consumption, and alarm codes.
-  2. **Daily OPREVLOG (`YYYYMMDDOPREVLOG00.csv`)**: Operational events log with columns `DateTime,EventCode,EventDescription,OperatorId,Details`.
-  3. **Waveform Telemetry (`W<10-digit WorkSN><YYYYMMDDHHMMSS>[_ms][_counter].csv`)**: Exact 8-line header with 100ms physical sampling telemetry time-series (`Time_s,Current_A,Voltage_V,WireFeed_m_min,GasFlow_L_min`).
+  2. **Daily OPREVLOG (`YYYYMMDDOPREVLOG00.csv`)**: 98-column Panasonic OEM operational events log. Title line: `Panasonic Operation Event Log,2,Controller S/N,<controllerSN>`. Header row: `Year(log timing),Month(log timing),...,User ID` (98 columns). Data rows: six separate date/time integer columns (not zero-padded), Work S/N, Log event (`First time program start` / `Called program start` / `Called program normal termination` / `Program normal termination` / `Program forced termination`), Error, Program, load factors, collision torques, timers, and User ID.
+  3. **Waveform Telemetry (`W<10-digit WorkSN>00000<YYYYMMDDHHMMSS>[_ms][_counter].csv`)**: Exact 8-line reference header with 100ms physical sampling telemetry time-series (13 columns per row).
 
 #### Timestamp Convention:
-- **Inside CSV files**: All timestamps use local time `YYYY-MM-DD HH:mm:ss.SSS` (e.g. OPREVLOG `DateTime` column and Waveform `TIMESTAMP` header line), ensuring that row events near midnight align with the local date of the file name.
+- **OPREVLOG timestamps**: Six separate un-padded integer columns (Year, Month, Day, Hour, Minute, Second) matching the Panasonic `opTimestamp()` reference format.
+- **Waveform Log start/end**: Zero-padded `YYYY,MM,DD,HH,MM,SS` in the `Log start,...,Log end,...` header line.
+- **WELDEVLOG timestamps**: Six separate calendar integer columns (`Year(log timing),...`) in local time, ensuring rows near midnight align with the local date in the file name.
 - **In API Metadata & WebSocket Payloads**: Standard ISO 8601 strings (`.toISOString()`) are preserved for API consistency (`createdAt`, `startedAt`, `completedAt`, `timestamp`, `scannedAt`).
 
 ---
@@ -246,27 +248,28 @@ sequenceDiagram
 
 #### 6. `PanasonicCsvWriter` (`services/csv-writer.ts`)
 - Ensures byte-level file structure compatibility with industrial Panasonic robot controllers:
-  - Prepares directories under `<backendDir>/data/csv-output/<controllerSN>/` (override via `CSV_OUTPUT_DIR` environment variable).
+  - Prepares directories under `backend/data/csv-output/<controller serial>/` (override via `CSV_OUTPUT_DIR` environment variable). By default, each seed robot's controller serial equals its robot id (`R1`, `R2`, etc.).
   - **Daily WELDEVLOG (`YYYYMMDDWELDEVLOG00.csv`)**:
     - Row 1: `Panasonic Weld Event Log,2,Controller S/N,<controllerSN>,,,,,...`
     - Row 2: Exact 109-column OEM header (`Year(log timing),Month(log timing),Day(log timing),Hour(log timing),Minute(log timing),Second(log timing),Work S/N,...Special weld method`)
     - Data rows: Local calendar integer values, commanded and actual currents/voltages, wire feed odometer, arc monitor deviations, torch ON/OFF timestamps, and alarm codes.
-  - **Daily OPREVLOG (`YYYYMMDDOPREVLOG00.csv`)**:
-    - Header: `DateTime,EventCode,EventDescription,OperatorId,Details`
-    - Data rows: Local `YYYY-MM-DD HH:mm:ss.SSS` timestamp, event code (e.g. `EVT_AUTO_START`, `EVT_AUTO_COMPLETE`, `EVT_ALARM_FAULT`, `EVT_EMERGENCY_STOP`), event description, operator ID, and details.
-  - **Exact 8-line Waveform Header (`W<10-digit WorkSN><YYYYMMDDHHMMSS>[_ms][_counter].csv`)**:
+  - **Daily OPREVLOG (`YYYYMMDDOPREVLOG00.csv`)** — 98-column Panasonic OEM format:
+    - Row 1 (title): `Panasonic Operation Event Log,2,Controller S/N,<controllerSN>`
+    - Row 2 (header): `Year(log timing),Month(log timing),Day(log timing),Hour(log timing),Minute(log timing),Second(log timing),Work S/N,Log event,Error,Error subcode,Program,Program comment,...,User ID` (98 columns)
+    - Data rows: Six un-padded integer timestamp columns, then Work S/N (plain integer, starts at 2510), then `Log event` string (`First time program start`, `Called program start`, `Called program normal termination`, `Program normal termination`, `Program forced termination`), Error text (fault reason if applicable), Program name, 27-axis avg load factors, 27-axis peak load factors, 6 collision torques, 11 timer fields, GI registers, and `User ID=robot`. Only working robots (assigned and receiving at least one bead) get OPREVLOG rows.
+  - **Exact 8-line Waveform Header (`W<10-digit WorkSN>00000<YYYYMMDDHHMMSS>[_ms][_counter].csv`)** matching the Panasonic reference controller format:
     ```csv
-    [HEADER]
-    FILE_FORMAT=PANASONIC_WAVEFORM_V2
-    ROBOT_MODEL=Panasonic TM-1400
-    CONTROLLER_SN=SN-CTRL-98421
-    PROGRAM_NO=PRG-01
-    BEAD_NO=1
-    SAMPLING_INTERVAL_MS=100
-    TIMESTAMP=2026-11-20 18:30:00.000
-    Time_s,Current_A,Voltage_V,WireFeed_m_min,GasFlow_L_min
+    Panasonic Weld Waveform,2,Controller S/N,R1
+    Log start,2026,11,27,10,30,00,Log end,2026,11,27,10,30,02
+    Sampling [ms],100
+    None,,None,,None,,None,,None,
+    Arc monitor number 1, ,Deviation items 1, ,Deviation limit 1, ,Monitor output 1, ,Arc monitor number 2, ,Deviation items 2, ,Deviation limit 2, ,Monitor output 2, ,Arc monitor time [s],3.0
+    Work S/N,2510,Weld line ID,1,User ID,robot,Cooperative mode,N/A
+    Weld char. No.,1,AC/DC,DC,Tip,STD,Material,Steel,Weld method,SP-MAG2(80:20),Pulse,Invalid,Start Control,STD,Wire diameter,1.0mm,Extension,15mm,Version,000,Special weld method,None
+    Program,Position,Weld error,Command current [A],Command voltage [V],Weld speed [m/min],Current output [A],Voltage output [V],Short count,Instant arc-lack time [ms],Motor current [A],Wire speed [m/min],Pulse frequency [Hz]
     ```
-    Followed by 100ms physical time-series sample rows with realistic physical noise fluctuations.
+    Followed by 13-column 100ms time-series sample rows from bead start to bead end time.
+  - **Work S/N**: Plain integer per controller, starting at 2510, incrementing by 1 per completed part run, persisted across server restarts in `backend/data/csv-output/state/work-sn.json`. All beads of one robot's run share the same Work S/N. The traceability route matches both plain numbers and the older `W`-prefixed form.
 
 ---
 

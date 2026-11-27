@@ -37,10 +37,11 @@ export async function equipmentRoutes(
       if (!body.name || typeof body.name !== 'string') {
         return reply.status(400).send({ error: 'Equipment name (string) is required.' });
       }
-      equipmentManager.registerEquipment(request.body);
-      return reply.status(201).send(request.body);
+      const created = equipmentManager.registerEquipment(request.body);
+      return reply.status(201).send(created);
     } catch (err: any) {
-      return reply.status(400).send({ error: err.message });
+      const status = err?.statusCode === 409 ? 409 : 400;
+      return reply.status(status).send({ error: err.message });
     }
   });
 }

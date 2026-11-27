@@ -257,7 +257,7 @@ export const ShopFloorCreator: React.FC = () => {
         const newRobot: Robot = {
           id: data.id,
           name: data.name,
-          controllerSerialNumber: data.controllerSerialNumber || `SN-${data.id}`,
+          controllerSerialNumber: data.controllerSerialNumber || data.id,
           model: data.model || 'Panasonic TM-1400',
           cellId: activeCell.id,
           status: 'Ready',
@@ -321,25 +321,40 @@ export const ShopFloorCreator: React.FC = () => {
   const handleRemoveFixture = async (fixtureId: string) => {
     if (!activeCell) return;
     const updated = activeCell.fixtures.filter(f => f.id !== fixtureId);
-    setActiveCell({ ...activeCell, fixtures: updated });
-    await api.updateCell(activeCell.id, { fixtures: updated });
-    await refreshAll();
+    try {
+      setErrorMsg(null);
+      setActiveCell({ ...activeCell, fixtures: updated });
+      await api.updateCell(activeCell.id, { fixtures: updated });
+      await refreshAll();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Failed to remove fixture');
+    }
   };
 
   const handleRemoveRobot = async (robotId: string) => {
     if (!activeCell) return;
     const updated = activeCell.robots.filter(r => r.id !== robotId);
-    setActiveCell({ ...activeCell, robots: updated });
-    await api.updateCell(activeCell.id, { robots: updated });
-    await refreshAll();
+    try {
+      setErrorMsg(null);
+      setActiveCell({ ...activeCell, robots: updated });
+      await api.updateCell(activeCell.id, { robots: updated });
+      await refreshAll();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Failed to remove robot');
+    }
   };
 
   const handleRemoveProgram = async (programId: string) => {
     if (!activeCell) return;
     const updated = activeCell.programs.filter(p => p.id !== programId);
-    setActiveCell({ ...activeCell, programs: updated });
-    await api.updateCell(activeCell.id, { programs: updated });
-    await refreshAll();
+    try {
+      setErrorMsg(null);
+      setActiveCell({ ...activeCell, programs: updated });
+      await api.updateCell(activeCell.id, { programs: updated });
+      await refreshAll();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Failed to remove program');
+    }
   };
 
   // Add Step to Sequence
@@ -728,7 +743,7 @@ export const ShopFloorCreator: React.FC = () => {
                   >
                     <div className="min-w-0 mr-1">
                       <div className="text-xs font-semibold text-slate-200 group-hover:text-cyan-300 truncate">{robot.name}</div>
-                      <div className="text-[10px] font-mono text-slate-500 truncate">{robot.model} · {robot.controllerSerialNumber}</div>
+                      <div className="text-[10px] font-mono text-slate-500 truncate">{robot.id} · {robot.model} · {robot.controllerSerialNumber}</div>
                     </div>
                     <GripVertical className="w-3.5 h-3.5 text-slate-600 group-hover:text-cyan-400 shrink-0" />
                   </div>

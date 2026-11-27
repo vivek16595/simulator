@@ -8,13 +8,43 @@ export const EquipmentRegistry: React.FC = () => {
   const [filterType, setFilterType] = useState<'ALL' | 'robot' | 'fixture'>('ALL');
   const [showAddModal, setShowAddModal] = useState(false);
 
+  const getNextDefaultId = (type: 'robot' | 'fixture') => {
+    const prefix = type === 'robot' ? 'R' : 'F';
+    let n = 1;
+    while (equipment.some((e) => e.id.toUpperCase() === `${prefix}${n}`)) n++;
+    return `${prefix}${n}`;
+  };
+
+  const getDefaultNameForId = (type: 'robot' | 'fixture', id: string) => {
+    const prefix = type === 'robot' ? 'R' : 'F';
+    const label = type === 'robot' ? 'Robot' : 'Fixture';
+    const m = id.trim().match(new RegExp(`^${prefix}(\\d+)$`, 'i'));
+    return m ? `${label} ${parseInt(m[1], 10)}` : `${label} ${id.trim() || 1}`;
+  };
+
   // Form State
   const [newType, setNewType] = useState<'robot' | 'fixture'>('robot');
+  const [newId, setNewId] = useState('');
   const [newName, setNewName] = useState('');
+  const [nameEdited, setNameEdited] = useState(false);
   const [newModel, setNewModel] = useState('Panasonic TL-1800');
-  const [newSerial, setNewSerial] = useState(`SN-CTRL-${Math.floor(10000 + Math.random() * 90000)}`);
+  const [newSerial, setNewSerial] = useState('');
+  const [serialEdited, setSerialEdited] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const openAddModal = () => {
+    const defaultId = getNextDefaultId('robot');
+    setNewType('robot');
+    setNewId(defaultId);
+    setNewName(getDefaultNameForId('robot', defaultId));
+    setNameEdited(false);
+    setNewModel('Panasonic TL-1800');
+    setNewSerial(defaultId);
+    setSerialEdited(false);
+    setErrorMsg(null);
+    setShowAddModal(true);
+  };
 
   const filtered = equipment.filter((e) => filterType === 'ALL' || e.type === filterType);
 
@@ -23,13 +53,14 @@ export const EquipmentRegistry: React.FC = () => {
     try {
       setLoading(true);
       setErrorMsg(null);
-      const generatedId = `${newType.toUpperCase()}-${Date.now().toString().slice(-4)}`;
+      const trimmedId = newId.trim();
+      const finalSerial = newType === 'robot' ? (newSerial.trim() || trimmedId) : undefined;
       await api.registerEquipment({
-        id: generatedId,
+        id: trimmedId,
         type: newType,
-        name: newName || (newType === 'robot' ? 'Panasonic Welding Robot' : 'Tooling Bed Station'),
+        name: newName.trim() || getDefaultNameForId(newType, trimmedId),
         model: newModel,
-        controllerSerialNumber: newType === 'robot' ? newSerial : undefined,
+        controllerSerialNumber: finalSerial,
         currentCellId: null,
         availability: 'Available'
       });
@@ -59,7 +90,7 @@ export const EquipmentRegistry: React.FC = () => {
         </div>
 
         <button
-          onClick={() => setShowAddModal(true)}
+          onClick={openAddModal}
           className="btn-primary text-xs py-2 px-4 shadow-sm whitespace-nowrap self-start sm:self-center"
         >
           <Plus className="w-3.5 h-3.5" /> Register Equipment
@@ -194,7 +225,14 @@ export const EquipmentRegistry: React.FC = () => {
                 <label className="block text-slate-700 font-medium mb-1">Equipment Type</label>
                 <select
                   value={newType}
-                  onChange={(e) => setNewType(e.target.value as any)}
+                  onChange={(e) => {
+                    const nextType = e.target.value as 'robot' | 'fixture';
+                    setNewType(nextType);
+                    const nextId = getNextDefaultId(nextType);
+                    setNewId(nextId);
+                    if (!nameEdited) setNewName(getDefaultNameForId(nextType, nextId));
+                    if (!serialEdited) setNewSerial(nextId);
+                  }}
                   className="w-full bg-white border border-slate-200 rounded-lg p-2 text-slate-900 outline-none"
                 >
                   <option value="robot">Robotic Articulated Arm</option>
@@ -203,12 +241,33 @@ export const EquipmentRegistry: React.FC = () => {
               </div>
 
               <div>
+                <label className="block text-slate-700 font-medium mb-1">
+                  {newType === 'robot' ? 'Robot ID *' : 'Fixture ID *'}
+                </label>
+                <input
+                  type="text"
+                  value={newId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNewId(val);
+                    if (!nameEdited) setNewName(getDefaultNameForId(newType, val));
+                    if (!serialEdited) setNewSerial(val);
+                  }}
+                  placeholder={newType === 'robot' ? 'e.g. R5' : 'e.g. F5'}
+                  className="w-full bg-white border border-slate-200 rounded-lg p-2 text-slate-900 font-mono outline-none"
+                />
+              </div>
+
+              <div>
                 <label className="block text-slate-700 font-medium mb-1">Name</label>
                 <input
                   type="text"
                   value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  placeholder="e.g. Panasonic TM-1400 Secondary"
+                  onChange={(e) => {
+                    setNewName(e.target.value);
+                    setNameEdited(true);
+                  }}
+                  placeholder={newType === 'robot' ? 'e.g. Robot 5' : 'e.g. Fixture 5'}
                   className="w-full bg-white border border-slate-200 rounded-lg p-2 text-slate-900 outline-none"
                 />
               </div>
@@ -229,7 +288,10 @@ export const EquipmentRegistry: React.FC = () => {
                   <input
                     type="text"
                     value={newSerial}
-                    onChange={(e) => setNewSerial(e.target.value)}
+                    onChange={(e) => {
+                      setNewSerial(e.target.value);
+                      setSerialEdited(true);
+                    }}
                     className="w-full bg-white border border-slate-200 rounded-lg p-2 text-slate-900 font-mono outline-none"
                   />
                 </div>

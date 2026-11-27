@@ -209,6 +209,38 @@ export class WeldingSimulationEngine {
       });
     };
 
+    /**
+     * Build the set of robot IDs that actually receive at least one bead.
+     * Bead i is assigned to robots[i % robotCount] within each step's robot list.
+     * A robot has work only if it appears in that modulo split for at least one bead.
+     */
+    const workingRobotIds = new Set<string>();
+    for (const step of executionSteps) {
+      const prog = cell.programs.find(p => p.id === step.programId);
+      if (!prog) continue;
+      const beadCount = prog.subPrograms.reduce((n, sp) => n + sp.beads.length, 0);
+      const stepRobots = cell.robots.filter(r => step.robotIds.includes(r.id));
+      const rc = stepRobots.length;
+      if (rc === 0) continue;
+      for (let i = 0; i < beadCount; i++) {
+        workingRobotIds.add(stepRobots[i % rc].id);
+      }
+    }
+    // Fallback: if somehow no beads computed, treat all step-assigned robots as working
+    if (workingRobotIds.size === 0) {
+      executionSteps.flatMap(s => s.robotIds).forEach(id => workingRobotIds.add(id));
+    }
+
+    // Per-controller Work S/N for this run (plain number starting at 2510, shared across all beads of the run)
+    const robotWorkSNs = new Map<string, string>();
+    for (const r of cell.robots) {
+      if (workingRobotIds.has(r.id)) {
+        robotWorkSNs.set(r.id, String(this.csvWriter.getCurrentWorkSN(r.controllerSerialNumber)));
+      }
+    }
+    const primaryWorkingRobot = cell.robots.find(r => workingRobotIds.has(r.id));
+    const primaryWorkSN = primaryWorkingRobot ? robotWorkSNs.get(primaryWorkingRobot.id) : undefined;
+
     for (const r of cell.robots) {
       if (activeRobotIds.size === 0 || activeRobotIds.has(r.id)) {
         r.status = 'Running';
@@ -221,22 +253,28 @@ export class WeldingSimulationEngine {
         f.status = 'Running';
         f.progressPct = 0;
         f.currentBeadIndex = 0;
-        // Generate 10-digit Workpiece Serial Number
-        f.currentJobWorkSN = `W${Date.now().toString().slice(-9)}`;
+        f.currentJobWorkSN = primaryWorkSN || '2510';
       } else {
         f.status = 'Ready';
         f.progressPct = 0;
       }
     }
 
-    // Log OPREVLOG for all robots: Program start
+    // Log OPREVLOG only for robots that have welding work in this run
     for (const r of cell.robots) {
+      if (!workingRobotIds.has(r.id)) continue;
       await this.csvWriter.writeOprevlog(
         r.controllerSerialNumber,
         cellId,
-        'EVT_AUTO_START',
+        'First time program start',
         'Automatic cell production started',
-        `Cell: ${cell.name}`
+        `Cell: ${cell.name}`,
+        {
+          workSN: robotWorkSNs.get(r.id),
+          program: 'MASTER',
+          runningOnPosition: 'Begin',
+          logPosition: 'Begin'
+        }
       );
     }
 
@@ -284,7 +322,7 @@ export class WeldingSimulationEngine {
               stepId: step.id
             });
           }
-        });
+        }, workingRobotIds, robotWorkSNs);
 
         step.status = 'Completed';
         callbacks.onStepComplete?.(step, cell);
@@ -303,12 +341,22 @@ export class WeldingSimulationEngine {
       for (const r of cell.robots) {
         r.status = 'Done';
         r.arcOn = false;
-        await this.csvWriter.writeOprevlog(
-          r.controllerSerialNumber,
-          cellId,
-          'EVT_AUTO_COMPLETE',
-          'Cell production run successfully completed'
-        );
+        if (workingRobotIds.has(r.id)) {
+          await this.csvWriter.writeOprevlog(
+            r.controllerSerialNumber,
+            cellId,
+            'Program normal termination',
+            'Cell production run successfully completed',
+            '',
+            {
+              workSN: robotWorkSNs.get(r.id),
+              program: 'MASTER',
+              runningOnPosition: 'Begin',
+              logPosition: 'End'
+            }
+          );
+          this.csvWriter.incrementWorkSN(r.controllerSerialNumber);
+        }
       }
 
       this.stateManager.updateCellStatus(cellId, 'Completed');
@@ -339,12 +387,22 @@ export class WeldingSimulationEngine {
         for (const r of cell.robots) {
           r.status = 'Stopped';
           r.arcOn = false;
-          await this.csvWriter.writeOprevlog(
-            r.controllerSerialNumber,
-            cellId,
-            'EVT_AUTO_STOP',
-            'Production stopped by operator'
-          );
+          if (workingRobotIds.has(r.id)) {
+            await this.csvWriter.writeOprevlog(
+              r.controllerSerialNumber,
+              cellId,
+              'Program forced termination',
+              'Production stopped by operator',
+              '',
+              {
+                workSN: robotWorkSNs.get(r.id),
+                program: 'MASTER',
+                error: 'Production stopped by operator',
+                runningOnPosition: 'Begin',
+                logPosition: 'End'
+              }
+            );
+          }
         }
         // Bug 8: Record production history for Stopped runs
         recordRunHistory('Stopped');
@@ -363,12 +421,22 @@ export class WeldingSimulationEngine {
         r.status = 'Faulted';
         r.arcOn = false;
         r.faultMessage = errMsg;
-        await this.csvWriter.writeOprevlog(
-          r.controllerSerialNumber,
-          cellId,
-          'EVT_ALARM_FAULT',
-          `Production faulted: ${errMsg}`
-        );
+        if (workingRobotIds.has(r.id)) {
+          await this.csvWriter.writeOprevlog(
+            r.controllerSerialNumber,
+            cellId,
+            'Program forced termination',
+            `Production faulted: ${errMsg}`,
+            '',
+            {
+              workSN: robotWorkSNs.get(r.id),
+              program: 'MASTER',
+              error: errMsg,
+              runningOnPosition: 'Begin',
+              logPosition: 'End'
+            }
+          );
+        }
       }
       callbacks.onFault?.(err, cellId);
 
@@ -392,7 +460,9 @@ export class WeldingSimulationEngine {
     program: WeldingProgram,
     robots: Robot[],
     abortSignal: AbortSignal,
-    callbacks: SimulationCallbacks
+    callbacks: SimulationCallbacks,
+    workingRobotIds: Set<string>,
+    robotWorkSNs: Map<string, string>
   ): Promise<void> {
     const allBeads: { subId: string; bead: WeldBead }[] = [];
     for (const sub of program.subPrograms) {
@@ -405,9 +475,11 @@ export class WeldingSimulationEngine {
     for (const b of allBeads) {
       b.bead.status = 'Pending';
     }
-    const workSN = fixture.currentJobWorkSN || `${Math.floor(1000000000 + Math.random() * 9000000000)}`;
+    const workSN = fixture.currentJobWorkSN || '2510';
 
     const robotCount = robots.length;
+    let activeSubId: string | null = null;
+    let callIdx = 0;
 
     for (let i = 0; i < allBeads.length; i++) {
       if (abortSignal.aborted) {
@@ -418,6 +490,44 @@ export class WeldingSimulationEngine {
       }
 
       const { subId, bead } = allBeads[i];
+      if (subId !== activeSubId) {
+        if (activeSubId !== null) {
+          for (const r of robots) {
+            if (!workingRobotIds.has(r.id)) continue;
+            await this.csvWriter.writeOprevlog(
+              r.controllerSerialNumber,
+              cell.id,
+              'Called program normal termination',
+              `Sub-program ${activeSubId} completed`,
+              '',
+              {
+                workSN: robotWorkSNs.get(r.id) || workSN,
+                program: activeSubId,
+                runningOnPosition: `CALL${callIdx}-Begin`,
+                logPosition: `CALL${callIdx}-End`
+              }
+            );
+          }
+        }
+        activeSubId = subId;
+        callIdx += 1;
+        for (const r of robots) {
+          if (!workingRobotIds.has(r.id)) continue;
+          await this.csvWriter.writeOprevlog(
+            r.controllerSerialNumber,
+            cell.id,
+            'Called program start',
+            `Sub-program ${subId} started`,
+            '',
+            {
+              workSN: robotWorkSNs.get(r.id) || workSN,
+              program: subId,
+              runningOnPosition: `CALL${callIdx}-Begin`,
+              logPosition: `CALL${callIdx}-Begin`
+            }
+          );
+        }
+      }
       fixture.currentBeadIndex = i + 1;
       fixture.currentSubProgramId = subId;
       bead.status = 'Welding';
@@ -500,6 +610,7 @@ export class WeldingSimulationEngine {
       }
 
       // Bead completed
+      const beadEndTime = new Date();
       bead.status = 'Completed';
       bead.actualCurrent = bead.targetCurrent + (Math.random() - 0.5) * 2;
       bead.actualVoltage = bead.targetVoltage + (Math.random() - 0.5) * 0.4;
@@ -507,17 +618,19 @@ export class WeldingSimulationEngine {
       // Arc off and generate CSV files only for the active welding robot
       if (activeRobot) {
         activeRobot.arcOn = false;
+        const robotWorkSN = robotWorkSNs.get(activeRobot.id) || workSN;
 
         // Generate Panasonic Waveform File (1 per bead per controller)
         const wfFile = await this.csvWriter.writeWaveform(
           activeRobot.controllerSerialNumber,
           cell.id,
           activeRobot.model,
-          workSN,
+          robotWorkSN,
           program.id,
           subId,
           bead,
-          beadStartTime
+          beadStartTime,
+          beadEndTime
         );
         bead.waveformFile = wfFile;
 
@@ -525,7 +638,7 @@ export class WeldingSimulationEngine {
         await this.csvWriter.writeWeldevlog(
           activeRobot.controllerSerialNumber,
           cell.id,
-          workSN,
+          robotWorkSN,
           program.id,
           subId,
           bead,
@@ -533,6 +646,25 @@ export class WeldingSimulationEngine {
         );
 
         callbacks.onBeadComplete?.(bead, fixture, activeRobot);
+      }
+    }
+
+    if (activeSubId !== null) {
+      for (const r of robots) {
+        if (!workingRobotIds.has(r.id)) continue;
+        await this.csvWriter.writeOprevlog(
+          r.controllerSerialNumber,
+          cell.id,
+          'Called program normal termination',
+          `Sub-program ${activeSubId} completed`,
+          '',
+          {
+            workSN: robotWorkSNs.get(r.id) || workSN,
+            program: activeSubId,
+            runningOnPosition: `CALL${callIdx}-Begin`,
+            logPosition: `CALL${callIdx}-End`
+          }
+        );
       }
     }
 

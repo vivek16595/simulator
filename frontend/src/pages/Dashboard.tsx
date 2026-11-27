@@ -638,8 +638,12 @@ export const Dashboard: React.FC = () => {
                         <button
                           type="button"
                           onClick={async () => {
-                            await api.transferWorkpiece(wp.workpieceId);
-                            refreshAll();
+                            try {
+                              await api.transferWorkpiece(wp.workpieceId);
+                              refreshAll();
+                            } catch (err: any) {
+                              setNotification({ type: 'error', text: err.message });
+                            }
                           }}
                           className="px-2 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded text-[11px] font-semibold transition-colors"
                         >
@@ -649,8 +653,12 @@ export const Dashboard: React.FC = () => {
                         <button
                           type="button"
                           onClick={async () => {
-                            await api.clearWorkpieceFault(wp.workpieceId);
-                            refreshAll();
+                            try {
+                              await api.clearWorkpieceFault(wp.workpieceId);
+                              refreshAll();
+                            } catch (err: any) {
+                              setNotification({ type: 'error', text: err.message });
+                            }
                           }}
                           className="px-2 py-1 bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 rounded text-[11px] font-semibold transition-colors"
                         >
